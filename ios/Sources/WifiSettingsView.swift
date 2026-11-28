@@ -272,8 +272,24 @@ private struct WifiModeBar: View {
     let live: Set<WifiNetTab>
     @Binding var selection: WifiNetTab
 
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
+    @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
+
     var body: some View {
-        HStack(spacing: 3) {
+        let fillAlpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
+        let dark = colorScheme == .dark
+        let activeFill = dark
+            ? WifiPalette.accent.opacity(0.22)
+            : Color.white.opacity(max(0.16, fillAlpha))
+        let activeBorder = dark
+            ? WifiPalette.ink.opacity(0.28)
+            : WifiPalette.accent.opacity(0.16)
+        let trayColor = dark
+            ? Color(.secondarySystemGroupedBackground)
+            : Color(red: 0.945, green: 0.961, blue: 0.978)
+
+        return HStack(spacing: 3) {
             ForEach(tabs) { item in
                 let on = item == selection
                 Button {
@@ -297,8 +313,16 @@ private struct WifiModeBar: View {
                     .frame(height: 34)
                     .background {
                         RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                            .fill(on ? WifiPalette.accent.opacity(0.12) : Color.clear)
+                            .fill(on ? activeFill : Color.clear)
                     }
+                    .overlay {
+                        if on {
+                            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                                .strokeBorder(activeBorder, lineWidth: 0.6)
+                        }
+                    }
+                    .shadow(color: on && !dark && !bgOn ? Color.black.opacity(0.06) : .clear,
+                            radius: 3, y: 1)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -307,11 +331,11 @@ private struct WifiModeBar: View {
         .padding(4)
         .background {
             AdaptiveFill(shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                         color: Color(.secondarySystemGroupedBackground))
+                         color: trayColor)
         }
         .overlay {
             AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                           width: 0.5, strength: 0.45)
+                           width: 0.6, strength: 0.35)
         }
     }
 }
@@ -414,7 +438,7 @@ struct WifiErrorNote: View {
     let onClose: () -> Void
 
     var body: some View {
-        let red = wifiTone((0.72, 0.16, 0.13), (1.0, 0.45, 0.40))
+        let red = WifiPalette.danger
         return HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 13))
@@ -427,7 +451,7 @@ struct WifiErrorNote: View {
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(red.opacity(0.7))
+                    .foregroundStyle(red.opacity(0.75))
                     .padding(2)
             }
             .buttonStyle(.plain)
@@ -436,6 +460,10 @@ struct WifiErrorNote: View {
         .background {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(red.opacity(0.08))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(red.opacity(0.18), lineWidth: 0.6)
         }
     }
 }
@@ -496,11 +524,17 @@ func wifiTone(_ light: (CGFloat, CGFloat, CGFloat),
 ///
 /// 浅色 / 深色各一套：白卡上要压深、近黑卡上要提亮，一个 hex 打不了两种底。
 enum WifiPalette {
-    /// 主色（蓝）。和系统开关的蓝接近，所以开关、标签、图形看上去是一套。
-    static let accent = wifiTone((0.15, 0.47, 0.90), (0.42, 0.66, 0.98))
+    /// 主色（清澈原生蓝 #007AFF / #0A84FF），与 `.blueSwitch()` 系统开关同源。
+    static let accent = wifiTone((0.00, 0.48, 1.00), (0.04, 0.52, 1.00))
 
-    /// 同一主色的深一档，只给文字。
-    static let ink = wifiTone((0.05, 0.28, 0.62), (0.72, 0.86, 1.00))
+    /// 文字用清澈亮蓝（#0066D6 / #64B5FF），告别旧版发乌藏青。
+    static let ink = wifiTone((0.00, 0.40, 0.84), (0.39, 0.71, 1.00))
+
+    /// 中继锁定等温和提醒色（清亮暖琥珀 #D97706 / #FFB340）。
+    static let amber = wifiTone((0.85, 0.47, 0.02), (1.00, 0.70, 0.25))
+
+    /// 错误与破坏性操作色（干净苹果红 #FF3B30 / #FF453A）。
+    static let danger = wifiTone((1.00, 0.23, 0.19), (1.00, 0.27, 0.23))
 }
 
 /// 三种附加网络的 SF Symbol。
@@ -685,7 +719,13 @@ struct WifiBandSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? WifiPalette.accent.opacity(0.12) : Color(.tertiarySystemFill))
+                    .fill(selected ? WifiPalette.accent.opacity(0.10) : Color(.tertiarySystemFill))
+            }
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(WifiPalette.accent.opacity(0.22), lineWidth: 0.6)
+                }
             }
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
@@ -1061,7 +1101,13 @@ struct WifiGroupEditorSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? WifiPalette.accent.opacity(0.12) : Color(.tertiarySystemFill))
+                    .fill(selected ? WifiPalette.accent.opacity(0.10) : Color(.tertiarySystemFill))
+            }
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(WifiPalette.accent.opacity(0.22), lineWidth: 0.6)
+                }
             }
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
@@ -1125,7 +1171,7 @@ struct WifiGroupEditorSheet: View {
                 if let bandProblem {
                     Text(bandProblem)
                         .font(.system(size: 12))
-                        .foregroundStyle(wifiTone((0.72, 0.16, 0.13), (1.0, 0.45, 0.40)))
+                        .foregroundStyle(WifiPalette.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, 6)
                 }
@@ -1401,7 +1447,7 @@ struct WifiRadioEditorSheet: View {
         } label: {
             VStack(spacing: 5) {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(selected ? NetPalette.wan : Color(.systemGray3))
+                    .fill(selected ? WifiPalette.accent : Color(.systemGray3))
                     .frame(width: barWidth, height: 4)
                     .frame(height: 6)
                 Text(item)
@@ -1409,12 +1455,18 @@ struct WifiRadioEditorSheet: View {
                 Text("MHz")
                     .font(.system(size: 8.5))
             }
-            .foregroundStyle(selected ? NetPalette.wan : Color.secondary)
+            .foregroundStyle(selected ? WifiPalette.ink : Color.secondary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .background {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? NetPalette.wan.opacity(0.12) : Color(.tertiarySystemFill))
+                    .fill(selected ? WifiPalette.accent.opacity(0.10) : Color(.tertiarySystemFill))
+            }
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(WifiPalette.accent.opacity(0.22), lineWidth: 0.6)
+                }
             }
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
@@ -1444,7 +1496,7 @@ struct WifiRadioEditorSheet: View {
                     ForEach(0..<4, id: \.self) { bar in
                         RoundedRectangle(cornerRadius: 1, style: .continuous)
                             .fill(bar < level
-                                  ? (selected ? NetPalette.wan : Color(.systemGray2))
+                                  ? (selected ? WifiPalette.accent : Color(.systemGray2))
                                   : Color(.systemGray5))
                             .frame(width: 4, height: CGFloat(6 + bar * 4))
                     }
@@ -1453,12 +1505,18 @@ struct WifiRadioEditorSheet: View {
                 Text(shortPower(value))
                     .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
             }
-            .foregroundStyle(selected ? NetPalette.wan : Color.secondary)
+            .foregroundStyle(selected ? WifiPalette.ink : Color.secondary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .background {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? NetPalette.wan.opacity(0.12) : Color(.tertiarySystemFill))
+                    .fill(selected ? WifiPalette.accent.opacity(0.10) : Color(.tertiarySystemFill))
+            }
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(WifiPalette.accent.opacity(0.22), lineWidth: 0.6)
+                }
             }
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }

@@ -26,14 +26,14 @@ import UIKit
 // MARK: - 配色补充
 
 extension WifiPalette {
-    /// IoT 那一族的亮色（青）。只有 IoT 页用，别的页别借。
-    static var iot: Color { wifiTone((0.18, 0.71, 0.77), (0.36, 0.84, 0.88)) }
-    /// 青色深一档，凡是有字的用它（亮青当 10pt 小字只有 2.4:1）。
-    static var iotInk: Color { wifiTone((0.09, 0.52, 0.58), (0.62, 0.93, 0.96)) }
-    /// 「正在广播」那颗点。
-    static var live: Color { wifiTone((0.16, 0.72, 0.34), (0.34, 0.88, 0.48)) }
-    /// 绿点旁边偶尔要写字时的深绿。
-    static var liveInk: Color { wifiTone((0.09, 0.52, 0.24), (0.48, 0.92, 0.60)) }
+    /// IoT 清透冰青（#06A5C9 / #38BDF8）。
+    static var iot: Color { wifiTone((0.02, 0.65, 0.79), (0.22, 0.74, 0.97)) }
+    /// IoT 文字青（#027A96 / #7DD3FC）。
+    static var iotInk: Color { wifiTone((0.01, 0.48, 0.59), (0.49, 0.83, 0.99)) }
+    /// 广播绿点（明快苹果绿 #28CD41 / #30D158）。
+    static var live: Color { wifiTone((0.16, 0.80, 0.25), (0.19, 0.82, 0.35)) }
+    /// 广播文字绿（#178E2E / #6EE787）。
+    static var liveInk: Color { wifiTone((0.09, 0.56, 0.18), (0.43, 0.91, 0.53)) }
 }
 
 // MARK: - 小工具
@@ -126,6 +126,33 @@ struct WifiCard<Content: View>: View {
     }
 }
 
+/// 图表容器的通透表面：去掉旧版固定死灰底，改用极淡冷色调微雾 + 发丝细边，
+/// 并跟随设置页「背景透明度」滑块同步变透。
+struct WifiVizSurface: ViewModifier {
+    var tint: Color = WifiPalette.accent
+    var radius: CGFloat = 13
+
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(BackgroundImageStore.onKey) private var onFlag = false
+    @AppStorage(BackgroundImageStore.opacityKey) private var opacityFlag = 0.6
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let alpha = SurfaceAlpha.fill(on: onFlag, value: opacityFlag)
+        let dark = colorScheme == .dark
+        return content
+            .background {
+                shape.fill(tint.opacity((dark ? 0.055 : 0.028) * alpha))
+            }
+            .overlay {
+                AdaptiveBorder(shape: shape,
+                               color: tint,
+                               width: 0.6,
+                               strength: dark ? 0.20 : 0.14)
+            }
+    }
+}
+
 /// 卡片右上角那颗状态胶囊（参考 `WifiStatusPill`）。
 struct WifiPill: View {
     enum Tone {
@@ -138,14 +165,23 @@ struct WifiPill: View {
     let text: String
     var tone: Tone = .neutral
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let shape = Capsule()
         Text(text)
             .font(.system(size: 10.5, weight: .semibold))
             .foregroundStyle(foreground)
             .lineLimit(1)
             .padding(.horizontal, 8)
             .padding(.vertical, 2.5)
-            .background { Capsule().fill(background) }
+            .background { shape.fill(background) }
+            .overlay {
+                if tone == .neutral {
+                    shape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.11),
+                                       lineWidth: 0.6)
+                }
+            }
     }
 
     private var foreground: Color {
@@ -159,10 +195,10 @@ struct WifiPill: View {
 
     private var background: Color {
         switch tone {
-        case .neutral: return Color.primary.opacity(0.07)
-        case .accent: return WifiPalette.accent.opacity(0.14)
-        case .iot: return WifiPalette.iot.opacity(0.15)
-        case .live: return WifiPalette.live.opacity(0.15)
+        case .neutral: return .clear
+        case .accent: return WifiPalette.accent.opacity(0.12)
+        case .iot: return WifiPalette.iot.opacity(0.14)
+        case .live: return WifiPalette.live.opacity(0.14)
         }
     }
 }
@@ -221,17 +257,18 @@ struct WifiChip: View {
     var tint: Color? = nil
     var ink: Color? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         Text(text)
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(foreground)
             .lineLimit(1)
             .padding(.horizontal, 5.5)
             .padding(.vertical, 1.5)
-            .background {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(fill)
-            }
+            .background { shape.fill(fill) }
+            .overlay { shape.strokeBorder(border, lineWidth: 0.6) }
     }
 
     private var foreground: Color {
@@ -240,12 +277,18 @@ struct WifiChip: View {
     }
 
     private var fill: Color {
-        guard let tint else { return Color.primary.opacity(0.06) }
-        return tint.opacity(0.12)
+        guard let tint else { return .clear }
+        return tint.opacity(colorScheme == .dark ? 0.14 : 0.08)
+    }
+
+    private var border: Color {
+        let dark = colorScheme == .dark
+        guard let tint else { return Color.primary.opacity(dark ? 0.16 : 0.11) }
+        return tint.opacity(dark ? 0.28 : 0.18)
     }
 }
 
-/// 频段标签：固定 44×30。开着是主色淡底，关掉只留中性灰。
+/// 频段标签：固定 44×30。开着是主色淡底加细边，关掉只留透明中性细边。
 ///
 /// **不许再按频段给不同颜色**（v3.4.1～v3.4.2 的教训）：一屏三个色块就会互相抢。
 struct WifiBandTag: View {
@@ -254,7 +297,11 @@ struct WifiBandTag: View {
     var tint: Color = WifiPalette.accent
     var ink: Color = WifiPalette.ink
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let dark = colorScheme == .dark
         Text(text.isEmpty ? "?" : text)
             .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(on ? ink : Color.secondary)
@@ -262,20 +309,25 @@ struct WifiBandTag: View {
             .minimumScaleFactor(0.8)
             .frame(width: 44, height: 30)
             .background {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(on ? tint.opacity(0.12) : Color.primary.opacity(0.05))
+                shape.fill(on ? tint.opacity(dark ? 0.14 : 0.08) : Color.clear)
+            }
+            .overlay {
+                shape.strokeBorder(on ? tint.opacity(dark ? 0.28 : 0.18)
+                                      : Color.primary.opacity(dark ? 0.16 : 0.11),
+                                   lineWidth: 0.6)
             }
     }
 }
 
 // MARK: - 通用小件
 
-/// 提示条（参考 `WifiTipBanner`）：11% 主色底 + 圆角 11 + 图标 15。
+/// 提示条（参考 `WifiTipBanner`）：8% 主色淡底 + 16% 细边 + 圆角 11。
 struct WifiTipBanner: View {
     let text: String
     var tint: Color = WifiPalette.accent
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "info.circle.fill")
                 .font(.system(size: 13))
@@ -291,10 +343,8 @@ struct WifiTipBanner: View {
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
-        .background {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(tint.opacity(0.11))
-        }
+        .background { shape.fill(tint.opacity(0.08)) }
+        .overlay { shape.strokeBorder(tint.opacity(0.16), lineWidth: 0.6) }
     }
 }
 
@@ -343,7 +393,7 @@ struct WifiPrimaryButton: View {
     }
 }
 
-/// 淡底软按钮（参考 `WifiSoftButton`）：高 38、圆角 11、tint 12% 底。
+/// 淡底软按钮（参考 `WifiSoftButton`）：高 38、圆角 11、轻柔淡底加细边。
 struct WifiSoftButton: View {
     let text: String
     var tint: Color = WifiPalette.accent
@@ -351,7 +401,11 @@ struct WifiSoftButton: View {
     var enabled: Bool = true
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let dark = colorScheme == .dark
         Button(action: action) {
             Text(text)
                 .font(.system(size: 13.5, weight: .semibold))
@@ -359,8 +413,12 @@ struct WifiSoftButton: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 38)
                 .background {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(enabled ? tint.opacity(0.12) : Color.primary.opacity(0.05))
+                    shape.fill(enabled ? tint.opacity(dark ? 0.15 : 0.09) : Color.primary.opacity(0.05))
+                }
+                .overlay {
+                    if enabled {
+                        shape.strokeBorder(tint.opacity(dark ? 0.24 : 0.16), lineWidth: 0.6)
+                    }
                 }
         }
         .buttonStyle(.plain)
@@ -379,6 +437,7 @@ struct WifiKeyRow: View {
     /// 二维码分享。不传就不摆那颗按钮——没实现分享的页面别留一个按不动的图标。
     var onShare: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var copied = false
     @State private var copyResetTask: Task<Void, Never>?
 
@@ -423,9 +482,10 @@ struct WifiKeyRow: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .frame(width: 24, height: 24)
-                        .background {
+                        .overlay {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.primary.opacity(0.05))
+                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.13),
+                                              lineWidth: 0.6)
                         }
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
@@ -456,7 +516,7 @@ struct WifiMainPage: View {
     private var info: NetworkInfo { model.network }
 
     /// 中继锁定的提示色（琥珀）。跟主色分开，一眼看出这是「不能改」而不是「出错了」。
-    private var amber: Color { wifiTone((0.62, 0.42, 0.02), (1.00, 0.78, 0.30)) }
+    private var amber: Color { WifiPalette.amber }
 
     /// 按实机的顺序摆：6 GHz → 5 GHz → 2.4 GHz。
     ///
@@ -576,10 +636,7 @@ struct WifiMainPage: View {
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 9)
-            .background {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(Color.primary.opacity(0.04))
-            }
+            .modifier(WifiVizSurface(tint: WifiPalette.accent))
 
             CardRule()
                 .padding(.top, 10)
@@ -913,7 +970,11 @@ struct BandEnvelope: View {
                     .frame(height: 1)
 
                 if live {
-                    shape.fill(tint.opacity(0.22))
+                    shape.fill(
+                        LinearGradient(colors: [tint.opacity(0.28), tint.opacity(0.02)],
+                                       startPoint: .top,
+                                       endPoint: .bottom)
+                    )
                     shape.stroke(tint,
                                  style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
                 } else {
@@ -951,7 +1012,7 @@ struct WifiSidePage: View {
 
     private var tint: Color { kind == .iot ? WifiPalette.iot : WifiPalette.accent }
     private var ink: Color { kind == .iot ? WifiPalette.iotInk : WifiPalette.ink }
-    private var danger: Color { wifiTone((0.72, 0.16, 0.13), (1.00, 0.45, 0.40)) }
+    private var danger: Color { WifiPalette.danger }
 
     private var pillTone: WifiPill.Tone {
         if !hasNet { return .neutral }
@@ -993,14 +1054,11 @@ struct WifiSidePage: View {
     private var vizCard: some View {
         WifiCard(title: vizTitle, icon: vizIcon, tint: tint,
                 pill: WifiPill(text: vizPillText, tone: pillTone)) {
-            // 图盒（圆角 13、次级底、内衬 10×10）——参考里四个页面的图都装在这个盒子里。
+            // 图盒（圆角 13、清透微雾、内衬 10×10）——随壁纸透明度同步变透。
             viz
                 .padding(.horizontal, 10)
                 .padding(.vertical, 10)
-                .background {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(Color.primary.opacity(0.04))
-                }
+                .modifier(WifiVizSurface(tint: tint))
 
             CardRule()
                 .padding(.top, 10)
@@ -1449,13 +1507,13 @@ private struct GuestViz: View {
                      vertical: 9,
                      radius: 11)
 
-                connector(active: isOn, tint: WifiPalette.live)
+                connector(active: isOn, tint: WifiPalette.accent)
 
                 node(title: "互联网",
                      value: "仅通外网",
                      strong: false,
-                     tint: WifiPalette.live,
-                     ink: WifiPalette.liveInk,
+                     tint: WifiPalette.accent,
+                     ink: WifiPalette.ink,
                      vertical: 8,
                      radius: 10)
             }
@@ -1535,8 +1593,8 @@ private struct GuestViz: View {
         .overlay {
             AdaptiveBorder(shape: RoundedRectangle(cornerRadius: radius, style: .continuous),
                            color: isOn ? tint : Color.primary,
-                           width: 0.8,
-                           strength: isOn ? (strong ? 0.55 : 0.45) : 0.2)
+                           width: 0.75,
+                           strength: isOn ? (strong ? 0.42 : 0.28) : 0.18)
         }
     }
 
@@ -1715,14 +1773,14 @@ private struct MloViz: View {
 
                 Text("2.4 GHz")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(WifiPalette.iotInk)
+                    .foregroundStyle(WifiPalette.ink)
                     .frame(maxWidth: .infinity)
                     .frame(height: 21)
                     .background {
-                        Capsule().fill(WifiPalette.iot.opacity(0.34))
+                        Capsule().fill(WifiPalette.accent.opacity(0.12))
                     }
                     .overlay {
-                        Capsule().strokeBorder(WifiPalette.iot, lineWidth: 0.8)
+                        Capsule().strokeBorder(WifiPalette.accent.opacity(0.45), lineWidth: 0.75)
                     }
             }
             .frame(maxWidth: .infinity)
@@ -1737,9 +1795,9 @@ private struct MloViz: View {
             .frame(width: 56, height: 54)
 
             VStack(alignment: .leading, spacing: 7) {
-                Capsule().fill(WifiPalette.accent.opacity(0.70)).frame(width: 22, height: 5.5)
-                Capsule().fill(WifiPalette.accent.opacity(0.48)).frame(width: 26, height: 5.5)
-                Capsule().fill(WifiPalette.iot.opacity(0.58)).frame(width: 18, height: 5.5)
+                Capsule().fill(WifiPalette.accent.opacity(0.75)).frame(width: 22, height: 5.5)
+                Capsule().fill(WifiPalette.accent.opacity(0.52)).frame(width: 26, height: 5.5)
+                Capsule().fill(WifiPalette.accent.opacity(0.32)).frame(width: 18, height: 5.5)
             }
             .frame(width: 26, alignment: .leading)
 
