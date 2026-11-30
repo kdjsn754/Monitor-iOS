@@ -113,8 +113,8 @@ struct WifiSettingsView: View {
                 VStack(spacing: 0) {
                     WifiModeBar(tabs: tabs, live: liveTabs, selection: $tab)
                         .padding(.horizontal, UI.pagePadding)
-                        .padding(.top, 10)
-                        .padding(.bottom, 8)
+                        .padding(.top, 2)
+                        .padding(.bottom, 6)
 
                     TabView(selection: $tab) {
                         WifiMainPage(
@@ -265,31 +265,16 @@ struct WifiSettingsView: View {
 
 /// 顶栏四段切换。
 ///
-/// 尺寸照安卓版 `WifiModeBar`：圆角 13 的外框、4 的内衬、每格高 34、圆角 9.5，
-/// 选中格用主色 12% 底 + 深一档的主色字，正在广播的格右侧点一颗 5.5 的绿点。
+/// **v3.6.0 去掉了那个圆角灰托盘**。旧版是「托盘 + 四格胶囊」，本身就一只方盒子，
+/// 和「把无线页的方格子拆掉」这件事直接打架。现在只剩四段字：选中项主色半粗 +
+/// 底下一条 18×2.5 的短横，正在广播的那段右侧一颗 5 的绿点，整条不占任何底色。
 private struct WifiModeBar: View {
     let tabs: [WifiNetTab]
     let live: Set<WifiNetTab>
     @Binding var selection: WifiNetTab
 
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
-
     var body: some View {
-        let fillAlpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
-        let dark = colorScheme == .dark
-        let activeFill = dark
-            ? WifiPalette.accent.opacity(0.22)
-            : Color.white.opacity(max(0.16, fillAlpha))
-        let activeBorder = dark
-            ? WifiPalette.ink.opacity(0.28)
-            : WifiPalette.accent.opacity(0.16)
-        let trayColor = dark
-            ? Color(.secondarySystemGroupedBackground)
-            : Color(red: 0.945, green: 0.961, blue: 0.978)
-
-        return HStack(spacing: 3) {
+        HStack(alignment: .top, spacing: 0) {
             ForEach(tabs) { item in
                 let on = item == selection
                 Button {
@@ -297,45 +282,31 @@ private struct WifiModeBar: View {
                         withAnimation(.easeInOut(duration: 0.18)) { selection = item }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(item.title)
-                            .font(.system(size: 12.5, weight: on ? .semibold : .medium))
-                            .foregroundStyle(on ? WifiPalette.ink : Color.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                        if live.contains(item) {
-                            Circle()
-                                .fill(WifiPalette.live)
-                                .frame(width: 5.5, height: 5.5)
+                    VStack(spacing: 7) {
+                        HStack(spacing: 4) {
+                            Text(item.title)
+                                .font(.system(size: 14, weight: on ? .semibold : .medium))
+                                .foregroundStyle(on ? WifiPalette.ink : Color.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+
+                            if live.contains(item) {
+                                Circle()
+                                    .fill(WifiPalette.live)
+                                    .frame(width: 5, height: 5)
+                            }
                         }
+
+                        Capsule()
+                            .fill(on ? WifiPalette.accent : Color.clear)
+                            .frame(width: 18, height: 2.5)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 34)
-                    .background {
-                        RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                            .fill(on ? activeFill : Color.clear)
-                    }
-                    .overlay {
-                        if on {
-                            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                                .strokeBorder(activeBorder, lineWidth: 0.6)
-                        }
-                    }
-                    .shadow(color: on && !dark && !bgOn ? Color.black.opacity(0.06) : .clear,
-                            radius: 3, y: 1)
+                    .padding(.top, 6)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-        }
-        .padding(4)
-        .background {
-            AdaptiveFill(shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                         color: trayColor)
-        }
-        .overlay {
-            AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                           width: 0.6, strength: 0.35)
         }
     }
 }
