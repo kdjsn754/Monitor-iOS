@@ -45,6 +45,11 @@ extension WifiPalette {
     static var live: Color { wifiTone((0.16, 0.80, 0.25), (0.19, 0.82, 0.35)) }
     /// 广播文字绿（#178E2E / #6EE787）。
     static var liveInk: Color { wifiTone((0.09, 0.56, 0.18), (0.43, 0.91, 0.53)) }
+    /// 淡蓝色带上的主文字（#0B4A9E / 亮蓝）。
+    ///
+    /// 浅色模式下 `ink`（#0066D6）压在浅蓝底上会「发飘」——24pt 的 SSID 看着比实际细。
+    /// 淡底色带上的字统一用这一档更深、更实的蓝，跟实底那条的白字对齐重量。
+    static var inkDeep: Color { wifiTone((0.043, 0.290, 0.620), (0.39, 0.71, 1.00)) }
 }
 
 // MARK: - 小工具
@@ -90,7 +95,7 @@ enum WifiBandTone: Equatable {
     func headline(_ ink: Color) -> Color {
         switch self {
         case .solid: return .white
-        case .soft: return ink
+        case .soft: return WifiPalette.inkDeep
         case .muted: return .secondary
         }
     }
@@ -99,7 +104,7 @@ enum WifiBandTone: Equatable {
     func sub(_ ink: Color) -> Color {
         switch self {
         case .solid: return Color.white.opacity(0.76)
-        case .soft: return ink.opacity(0.70)
+        case .soft: return WifiPalette.inkDeep.opacity(0.72)
         case .muted: return Color.secondary.opacity(0.85)
         }
     }
@@ -117,7 +122,7 @@ enum WifiBandTone: Equatable {
     func capsuleInk(_ ink: Color) -> Color {
         switch self {
         case .solid: return Color.white.opacity(0.95)
-        case .soft: return ink
+        case .soft: return WifiPalette.inkDeep
         case .muted: return .secondary
         }
     }
@@ -171,25 +176,38 @@ struct WifiHeroBand<Content: View, Decor: View>: View {
     var body: some View {
         content
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 15)
-            .padding(.bottom, 13)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background { backdrop }
-            .overlay(alignment: .bottomTrailing) { mark }
             .clipShape(Rectangle())
     }
 
+    /// 水印在 `background` 层、不在 `overlay` 层。
+    ///
+    /// v3.6.0 一开始走的是 `.overlay(alignment: .bottomTrailing)`，结果是那颗 90pt 的
+    /// 白色大字**压**在密码行的眼睛 / 复制 / 二维码上面——水印本该是底纹，压住可点区域
+    /// 就变成一块脏东西。现在跟 `decor` 同一层，永远在内容下面。
     private var backdrop: some View {
-        ZStack {
+        ZStack(alignment: .bottomTrailing) {
             base
             decor
                 .opacity(tone == .solid ? 0.26 : 0.18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 .padding(.trailing, -10)
                 .allowsHitTesting(false)
+            mark
+                .padding(.trailing, 2)
+                .allowsHitTesting(false)
         }
     }
 
+    /// 三档底色。**只在顶端压一层极轻的白**，不往底部叠黑、也不让淡底往透明走。
+    ///
+    /// v3.6.0 第一版给实底压了「白 13% → 黑 4.5%」的对角渐变，浅色模式下底部发灰，
+    /// 看着像一块脏蓝；淡底更是从 14% 一路落到 4.5%，右下角几乎等于白底，2.4G 那条
+    /// 色带在真机上基本「化」进白区了——用户装上后说「跟预览图完全两码事」，
+    /// 主要就是这一条。现在两条都是接近平涂的直落渐变，底部仍有颜色。
     @ViewBuilder
     private var base: some View {
         let dark = colorScheme == .dark
@@ -197,21 +215,21 @@ struct WifiHeroBand<Content: View, Decor: View>: View {
         case .solid:
             ZStack {
                 tint
-                LinearGradient(colors: [Color.white.opacity(0.13),
-                                        Color.black.opacity(dark ? 0.12 : 0.045)],
-                               startPoint: .topLeading,
-                               endPoint: .bottomTrailing)
+                LinearGradient(colors: [Color.white.opacity(0.09),
+                                        Color.white.opacity(0.0)],
+                               startPoint: .top,
+                               endPoint: .bottom)
             }
         case .soft:
-            LinearGradient(colors: [tint.opacity(dark ? 0.26 : 0.14),
-                                    tint.opacity(dark ? 0.10 : 0.045)],
-                           startPoint: .topLeading,
-                           endPoint: .bottomTrailing)
+            LinearGradient(colors: [tint.opacity(dark ? 0.26 : 0.150),
+                                    tint.opacity(dark ? 0.20 : 0.120)],
+                           startPoint: .top,
+                           endPoint: .bottom)
         case .muted:
             LinearGradient(colors: [Color.primary.opacity(dark ? 0.09 : 0.055),
-                                    Color.primary.opacity(dark ? 0.04 : 0.025)],
-                           startPoint: .topLeading,
-                           endPoint: .bottomTrailing)
+                                    Color.primary.opacity(dark ? 0.07 : 0.042)],
+                           startPoint: .top,
+                           endPoint: .bottom)
         }
     }
 
@@ -222,25 +240,27 @@ struct WifiHeroBand<Content: View, Decor: View>: View {
                 .font(.system(size: markSize, weight: .black, design: .rounded))
                 .kerning(-3)
                 .foregroundStyle(markColor)
-                .offset(x: 12, y: 16)
-                .allowsHitTesting(false)
         }
     }
 
     /// 字符越多字号越小，否则 `2.4G` 会撑出屏幕。
+    ///
+    /// **别往回调大**：v3.6.0 首版是 90/78/62，`5G` 那颗水印在 393pt 宽的机器上高 90pt、
+    /// 宽一百多 pt，差不多占了色带右下角半张卡，用户第一眼看到的就是一块白色大字。
+    /// 现在压到 58/52/44，尺寸跟预览图那一版（约 60pt）对上了。
     private var markSize: CGFloat {
         switch watermark.count {
-        case 0...2: return 90
-        case 3: return 78
-        default: return 62
+        case 0...2: return 58
+        case 3: return 52
+        default: return 44
         }
     }
 
     private var markColor: Color {
         switch tone {
-        case .solid: return Color.white.opacity(0.16)
-        case .soft: return ink.opacity(0.075)
-        case .muted: return Color.primary.opacity(0.05)
+        case .solid: return Color.white.opacity(0.13)
+        case .soft: return ink.opacity(0.06)
+        case .muted: return Color.primary.opacity(0.045)
         }
     }
 }
@@ -413,7 +433,7 @@ struct WifiBandKeyRow: View {
             Image(systemName: systemName)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(tone.headline(ink).opacity(0.82))
-                .frame(width: 26, height: 26)
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -709,7 +729,7 @@ struct WifiMainPage: View {
 
                     switchControl(band, tone: tone, on: on)
                 }
-                .padding(.bottom, 9)
+                .padding(.bottom, 8)
 
                 // ② SSID（点开只改这一段）
                 Button {
@@ -735,7 +755,7 @@ struct WifiMainPage: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!band.editable)
-                .padding(.bottom, 7)
+                .padding(.bottom, 6)
 
                 // ③ 显示 / 加密 / 台数 / 中继锁定
                 HStack(spacing: 5) {
@@ -751,7 +771,7 @@ struct WifiMainPage: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.bottom, on ? 10 : 0)
+                .padding(.bottom, on ? 8 : 0)
 
                 // ④ 密码
                 // 主网络色带里**不画任何图表**：这一页要的是「一条色带就是一段网络」，
@@ -1002,7 +1022,7 @@ struct WifiSidePage: View {
                     }
                 }
                 .foregroundStyle(tone.headline(ink))
-                .padding(.bottom, 9)
+                .padding(.bottom, 8)
 
                 if hasNet, let group {
                     createdHero(group, tone: tone)
@@ -1010,7 +1030,7 @@ struct WifiSidePage: View {
                     Text("未创建")
                         .font(.system(size: 24, weight: .bold))
                         .foregroundStyle(tone.headline(ink))
-                        .padding(.bottom, 7)
+                        .padding(.bottom, 6)
 
                     HStack(spacing: 5) {
                         WifiBandPill(text: supportedBands, tone: tone, tint: tint, ink: ink)
@@ -1046,7 +1066,7 @@ struct WifiSidePage: View {
         }
         .buttonStyle(.plain)
         .disabled(!group.editable)
-        .padding(.bottom, 7)
+        .padding(.bottom, 6)
 
         HStack(spacing: 5) {
             WifiBandPill(text: group.hidden ? "隐藏" : "显示", tone: tone, tint: tint, ink: ink)
@@ -1058,7 +1078,7 @@ struct WifiSidePage: View {
             WifiBandPill(text: "\(group.clients) 台", tone: tone, tint: tint, ink: ink)
             Spacer(minLength: 0)
         }
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
 
         WifiBandWave(tint: tone.waveInk(ink), opacity: tone.waveOpacity)
             .frame(height: 26)
