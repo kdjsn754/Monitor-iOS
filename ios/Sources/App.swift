@@ -335,14 +335,16 @@ struct LoginView: View {
     @State private var label = ""
     @State private var host = ""
     @State private var port = "22"
-    @State private var webPort = "80"
+    // v3.6.3：网页后台拆成两个端口——官方（GL.iNet）后台默认 80，LuCI 默认 8080。
+    @State private var officialPort = "80"
+    @State private var luciPort = "8080"
     @State private var user = "root"
     @State private var password = ""
     @State private var revealPassword = false
     @State private var didAutoConnect = false
     @FocusState private var focused: Field?
 
-    private enum Field: Hashable { case label, host, port, webPort, user, password }
+    private enum Field: Hashable { case label, host, port, officialPort, luciPort, user, password }
 
     var body: some View {
         ScrollView {
@@ -376,7 +378,8 @@ struct LoginView: View {
                 label = profile.label
                 host = profile.host
                 port = String(profile.port)
-                webPort = String(profile.webPortValue)
+                officialPort = String(profile.officialPortValue)
+                luciPort = String(profile.webPortValue)
                 user = profile.user
                 password = KeychainStore.loadPassword(
                     account: KeychainStore.passwordAccount(for: profile)
@@ -445,17 +448,27 @@ struct LoginView: View {
                     .keyboardType(.numberPad)
                     .submitLabel(.next)
                     .focused($focused, equals: .port)
-                    .onSubmit { focused = .webPort }
+                    .onSubmit { focused = .officialPort }
             }
             formDivider
 
-            // 网页后台的端口（LuCI）。和 SSH 端口分开：GL 固件常把 LuCI 挪到 8080，
-            // 之前只能在「编辑连接」里改，登录页填完连上之后还打不开网页后台。
-            inputRow("网页端口") {
-                TextField("80", text: $webPort)
+            // v3.6.3：网页后台拆成两行。GL 固件的 80 是官方后台、LuCI 通常在 8080，
+            // 以前只有一个「网页端口」，填了 80 就永远进不了 LuCI。
+            // 两个都留空也能连：空值按 80 / 8080 存，之后在「编辑连接」里还能改。
+            inputRow("官方端口") {
+                TextField("80", text: $officialPort)
                     .keyboardType(.numberPad)
                     .submitLabel(.next)
-                    .focused($focused, equals: .webPort)
+                    .focused($focused, equals: .officialPort)
+                    .onSubmit { focused = .luciPort }
+            }
+            formDivider
+
+            inputRow("LuCI 端口") {
+                TextField("8080", text: $luciPort)
+                    .keyboardType(.numberPad)
+                    .submitLabel(.next)
+                    .focused($focused, equals: .luciPort)
                     .onSubmit { focused = .user }
             }
             formDivider
@@ -563,10 +576,11 @@ struct LoginView: View {
     private func connect() {
         focused = nil
         LocalNetworkPermission.shared.request()
-        // 端口留空或乱填都按默认走：SSH 22 / 网页 80。越界值在这里夹掉，
+        // 端口留空或乱填都按默认走：SSH 22 / 官方 80 / LuCI 8080。越界值在这里夹掉，
         // 免得写进 profile 之后网页后台拼出一个打不开的 URL。
         let sshPort = min(max(Int(port) ?? 22, 1), 65535)
-        let luciPort = min(max(Int(webPort) ?? 80, 1), 65535)
+        let official = min(max(Int(officialPort) ?? 80, 1), 65535)
+        let luci = min(max(Int(luciPort) ?? 8080, 1), 65535)
         Task {
             await model.connect(
                 host: host,
@@ -574,7 +588,8 @@ struct LoginView: View {
                 user: user.trimmingCharacters(in: .whitespacesAndNewlines),
                 password: password,
                 label: label.trimmingCharacters(in: .whitespacesAndNewlines),
-                webPort: luciPort
+                webPort: luci,
+                officialPort: official
             )
         }
     }

@@ -40,19 +40,62 @@ enum OverviewModule: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+/// 路由器网页后台的两种形态（v3.6.3）。
+///
+/// 以前只有一个「网页端口」，点「打开路由器网页后台」打到哪一页全看那一个数字：
+/// GL 固件的 80 是官方后台，LuCI 一般在 8080，填了 80 就永远进不了 LuCI。
+/// 现在两个端口分开存，按钮点开先选进哪一个。
+enum RouterWebKind: String, CaseIterable, Identifiable {
+    case official
+    case luci
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .official: return "官方页面后台"
+        case .luci: return "LuCI 页面后台"
+        }
+    }
+
+    /// 浮层里那行小字：告诉用户这一项会打开哪个地址。
+    func address(for profile: RouterProfile) -> String {
+        let port = self == .official ? profile.officialPortValue : profile.webPortValue
+        return "\(profile.host):\(port)"
+    }
+}
+
 struct RouterProfile: Codable, Identifiable, Equatable {
     var id = UUID()
     var label: String
     var host: String
     var port: Int
     var user: String
+    /// **LuCI** 网页后台的端口。
+    ///
+    /// 字段名沿用 `webPort`：老配置里存的就是这个键，改名会让已保存的连接
+    /// 全部丢端口。v3.6.3 起语义收窄成「只代表 LuCI」——官方后台的端口
+    /// 单独存在下面的 `officialPort` 里，两个不再共用一个数字。
     var webPort: Int? = nil
+    /// 官方（GL.iNet）网页后台的端口，nil = 80。
+    ///
+    /// 老配置里没有这个键（解码后是 nil），`loadProfiles()` 会把旧的
+    /// `webPort` 搬过来一次——见那里的迁移注释。
+    var officialPort: Int? = nil
 
     var title: String { label.isEmpty ? host : label }
     var subtitle: String { "\(user)@\(host):\(port)" }
+
+    /// LuCI 端口，缺省 8080 —— GL 固件把官方后台占在 80，LuCI 通常挪到 8080。
     var webPortValue: Int {
-        guard let webPort, (1...65535).contains(webPort) else { return 80 }
+        guard let webPort, (1...65535).contains(webPort) else { return 8080 }
         return webPort
+    }
+
+    /// 官方后台端口，缺省 80。
+    var officialPortValue: Int {
+        guard let officialPort, (1...65535).contains(officialPort) else { return 80 }
+        return officialPort
     }
 }
 

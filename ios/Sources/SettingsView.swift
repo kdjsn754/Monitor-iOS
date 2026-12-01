@@ -13,6 +13,8 @@ struct SettingsView: View {
     @State private var confirmLogout = false
     @State private var editorRoute: ConnectionEditorRoute?
     @State private var webPanelTarget: PanelTarget?
+    /// v3.6.3：点「打开路由器网页后台」先弹这个，选官方后台还是 LuCI。
+    @State private var showPanelChoice = false
     /// 切换连接的半屏选择器（自绘，不再用系统的列表/菜单）。
     @State private var showSwitcher = false
     // 背景卡的选图 / 裁切 / 透明度状态全在 `BackgroundCard` 自己身上：
@@ -103,7 +105,85 @@ struct SettingsView: View {
                     }
                 }
             }
+            // v3.6.3：网页后台选择器。两颗入口其实就是同一台机器的两个端口
+            // （官方 80 / LuCI 8080），把地址写在每一行下面，选之前就知道会进哪一页。
+            .overlay {
+                if showPanelChoice {
+                    SheetOverlay(onDismiss: { showPanelChoice = false }) {
+                        SheetOverlayCard {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("打开路由器网页后台")
+                                    .font(.system(size: 17, weight: .semibold))
+                                Text("选择要进入的页面")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            VStack(spacing: 8) {
+                                panelChoiceRow(.official)
+                                panelChoiceRow(.luci)
+                            }
+
+                            SheetOverlayButton(title: "取消") { showPanelChoice = false }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    /// 浮层里的一行入口：左边图标 + 名称 + 地址，右边一个 >。
+    private func panelChoiceRow(_ kind: RouterWebKind) -> some View {
+        Button {
+            openWebPanel(kind)
+        } label: {
+            HStack(spacing: 11) {
+                Image(systemName: kind == .official
+                      ? "house"
+                      : "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.blue)
+                    .frame(width: 22)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(kind.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    if let profile = model.currentProfile {
+                        Text(kind.address(for: profile))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 54)
+            .background(Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .cardTapShape()
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 关掉浮层、按选中的那一页开全屏 WebView。
+    ///
+    /// 两个动作放在同一次点击里：浮层只是页面上的一个 `overlay` 层，
+    /// 不是 modal presentation，不会和 `fullScreenCover` 抢。
+    private func openWebPanel(_ kind: RouterWebKind) {
+        guard let url = model.routerWebURL(kind) else { return }
+        showPanelChoice = false
+        webPanelTarget = PanelTarget(
+            url: url,
+            title: kind.title,
+            autoLoginUser: model.currentProfile?.user,
+            autoLoginPassword: model.currentPassword
+        )
     }
 
     // MARK: - 路由器（当前连接 + 三个动作 + 网页后台）
@@ -175,14 +255,7 @@ struct SettingsView: View {
             }
 
             Button {
-                if let url = model.routerWebURL {
-                    webPanelTarget = PanelTarget(
-                        url: url,
-                        title: "路由器网页后台",
-                        autoLoginUser: model.currentProfile?.user,
-                        autoLoginPassword: model.currentPassword
-                    )
-                }
+                showPanelChoice = true
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "globe")
@@ -214,7 +287,7 @@ struct SettingsView: View {
     }
 
     private var canOpenWeb: Bool {
-        model.routerWebURL != nil
+        model.currentProfile != nil
     }
 
     private var routerTitle: String {
@@ -223,12 +296,13 @@ struct SettingsView: View {
         return model.connectionName(for: profile)
     }
 
-    /// 参考图那行：`root@192.168.8.1:22 · 网页 :8080`。
+    /// 参考图那行：`root@192.168.8.1:22 · 官方 :80 · LuCI :8080`。
     private var routerSubtitle: String {
         guard let profile = model.currentProfile else {
             return "点「新建连接」填地址和密码"
         }
-        return "\(profile.user)@\(profile.host):\(profile.port) · 网页 :\(profile.webPortValue)"
+        return "\(profile.user)@\(profile.host):\(profile.port) · 官方 :\(profile.officialPortValue)"
+            + " · LuCI :\(profile.webPortValue)"
     }
 
     /// 三个等宽方块按钮：图标在上、文字在下。
@@ -1087,7 +1161,8 @@ private struct ConnectionEditorView: View {
     @State private var label: String
     @State private var host: String
     @State private var port: String
-    @State private var webPort: String
+    @State private var officialPort: String
+    @State private var luciPort: String
     @State private var user: String
     @State private var password: String
 
@@ -1096,7 +1171,8 @@ private struct ConnectionEditorView: View {
         _label = State(initialValue: profile?.label ?? "")
         _host = State(initialValue: profile?.host ?? "")
         _port = State(initialValue: String(profile?.port ?? 22))
-        _webPort = State(initialValue: String(profile?.webPortValue ?? 80))
+        _officialPort = State(initialValue: String(profile?.officialPortValue ?? 80))
+        _luciPort = State(initialValue: String(profile?.webPortValue ?? 8080))
         _user = State(initialValue: profile?.user ?? "root")
         _password = State(initialValue: profile.flatMap {
             KeychainStore.loadPassword(account: KeychainStore.passwordAccount(for: $0))
@@ -1116,9 +1192,23 @@ private struct ConnectionEditorView: View {
                     TextField("SSH 端口", text: $port)
                         .keyboardType(.numberPad)
                         .adaptiveRowBackground()
-                    TextField("网页后台端口（LuCI）", text: $webPort)
-                        .keyboardType(.numberPad)
-                        .adaptiveRowBackground()
+                    // v3.6.3：两个网页后台端口分开填。
+                    // GL 固件的 80 是官方后台，LuCI 通常 8080；以前共用一个数字，
+                    // 结果「打开网页后台」只能进其中一边。
+                    LabeledContent("官方后台端口") {
+                        TextField("80", text: $officialPort)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 110)
+                    }
+                    .adaptiveRowBackground()
+                    LabeledContent("LuCI 后台端口") {
+                        TextField("8080", text: $luciPort)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 110)
+                    }
+                    .adaptiveRowBackground()
                     TextField("用户名", text: $user)
                         .textInputAutocapitalization(.never)
                         .adaptiveRowBackground()
@@ -1129,8 +1219,9 @@ private struct ConnectionEditorView: View {
                 Section {
                     Button {
                         Task {
-                            let sshPort = Int(port) ?? 22
-                            let web = Int(webPort) ?? 80
+                            let sshPort = min(max(Int(port) ?? 22, 1), 65535)
+                            let official = min(max(Int(officialPort) ?? 80, 1), 65535)
+                            let luci = min(max(Int(luciPort) ?? 8080, 1), 65535)
                             if let profile {
                                 await model.updateProfile(
                                     profile,
@@ -1139,7 +1230,8 @@ private struct ConnectionEditorView: View {
                                     user: user,
                                     password: password,
                                     label: label,
-                                    webPort: web
+                                    webPort: luci,
+                                    officialPort: official
                                 )
                             } else {
                                 await model.saveNewProfile(
@@ -1148,7 +1240,8 @@ private struct ConnectionEditorView: View {
                                     user: user,
                                     password: password,
                                     label: label,
-                                    webPort: web
+                                    webPort: luci,
+                                    officialPort: official
                                 )
                             }
                             // 连上了就收起表单；失败则留在这里让用户改地址，

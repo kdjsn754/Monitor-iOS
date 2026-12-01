@@ -452,8 +452,13 @@ final class AppModel {
 
     // MARK: - Connections
 
+    /// 连接并保存一台路由器。
+    ///
+    /// 两个网页后台端口分开传（v3.6.3）：`webPort` 是 LuCI、`officialPort` 是官方后台。
+    /// 都给了默认值，老调用点（只往下传一个端口）不会因为少一个参数就编译不过。
     func connect(host: String, port: Int, user: String, password: String,
-                 label: String = "", webPort: Int = 80) async {
+                 label: String = "", webPort: Int = 8080,
+                 officialPort: Int = 80) async {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanHost.isEmpty, !password.isEmpty else {
             presentError("请填写路由器地址和密码")
@@ -467,10 +472,12 @@ final class AppModel {
             profile = profiles[index]
             if !label.isEmpty { profile.label = label }
             profile.webPort = webPort
+            profile.officialPort = officialPort
             profiles[index] = profile
         } else {
             profile = RouterProfile(label: label, host: cleanHost, port: port,
-                                    user: user, webPort: webPort)
+                                    user: user, webPort: webPort,
+                                    officialPort: officialPort)
             profiles.append(profile)
         }
         currentProfileID = profile.id
@@ -674,14 +681,15 @@ final class AppModel {
     }
 
     func saveNewProfile(host: String, port: Int, user: String,
-                        password: String, label: String, webPort: Int = 80) async {
+                        password: String, label: String,
+                        webPort: Int = 8080, officialPort: Int = 80) async {
         await connect(host: host, port: port, user: user, password: password,
-                      label: label, webPort: webPort)
+                      label: label, webPort: webPort, officialPort: officialPort)
     }
 
     func updateProfile(_ profile: RouterProfile, host: String, port: Int,
                        user: String, password: String, label: String,
-                       webPort: Int) async {
+                       webPort: Int, officialPort: Int) async {
         guard let index = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
         var updated = profiles[index]
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -690,6 +698,7 @@ final class AppModel {
         updated.user = user
         updated.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.webPort = webPort
+        updated.officialPort = officialPort
         profiles[index] = updated
         currentProfileID = updated.id
         saveProfiles()
@@ -708,9 +717,14 @@ final class AppModel {
         )
     }
 
-    var routerWebURL: URL? {
+    /// 网页后台的地址（v3.6.3：按要进的那一种算端口）。
+    ///
+    /// 官方后台与 LuCI 在同一台机器上只是端口不同，路径都是 `/`
+    /// （LuCI 的 `/` 会自己 302 到 `/cgi-bin/luci`）。
+    func routerWebURL(_ kind: RouterWebKind) -> URL? {
         guard let profile = currentProfile else { return nil }
-        return URL(string: "http://\(profile.host):\(profile.webPortValue)/")
+        let port = kind == .official ? profile.officialPortValue : profile.webPortValue
+        return URL(string: "http://\(profile.host):\(port)/")
     }
 
     func deleteProfile(_ profile: RouterProfile) {
@@ -5441,12 +5455,26 @@ private struct NetVap {
               let decoded = try? JSONDecoder().decode([RouterProfile].self, from: data) else {
             return
         }
-        profiles = decoded
+        // v3.6.3 迁移：老配置只有一个「网页端口」，那是唯一能让按钮打开的一页。
+        // GL 固件的 80 是官方后台，所以把这个值搬去 `officialPort`（保持「点按钮
+        // 打开的就是原来那一页」），LuCI 回到默认 8080。只搬一次：搬完
+        // `officialPort` 就有值了，下次启动这条分支不再命中。
+        // 新建 / 编辑连接时两个端口一律显式写回，所以 nil 只可能是老配置。
+        var migrated = false
+        profiles = decoded.map { stored in
+            guard stored.officialPort == nil, let legacy = stored.webPort else { return stored }
+            var moved = stored
+            moved.officialPort = (1...65535).contains(legacy) ? legacy : 80
+            moved.webPort = nil
+            migrated = true
+            return moved
+        }
         if let raw = UserDefaults.standard.string(forKey: "currentProfileID"),
            let id = UUID(uuidString: raw) {
             currentProfileID = id
         }
         if currentProfileID == nil { currentProfileID = profiles.first?.id }
+        if migrated { saveProfiles() }
     }
 
     private func saveProfiles() {
