@@ -31,6 +31,7 @@ struct SettingsView: View {
                             PanelView(target: target)
                         }
                     appearanceCard
+                    automationCard
                     BackgroundCard()
                     aboutCard
                     dangerCard
@@ -354,6 +355,46 @@ struct SettingsView: View {
         editorRoute = profile.map(ConnectionEditorRoute.edit) ?? .new
     }
 
+
+    // MARK: - 自动化
+
+    /// 定时任务入口（v3.6.5）。
+    ///
+    /// 单独一张卡，不塞进「外观」：定时重启 / Wi-Fi 开关改的是路由器上的行为，
+    /// 和主题、壁纸不是一类东西。位置放在外观之上，想改的人一眼能看到。
+    private var automationCard: some View {
+        SectionCard("自动化", icon: "clock.arrow.circlepath") {
+            NavigationLink {
+                ScheduleView()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "calendar.badge.clock")
+                        .foregroundStyle(.blue)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("定时任务").font(.system(size: 15))
+                        Text(automationSubtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// 摘要只在**真的读过一次**之后才报数：设置页自己不主动去读定时配置，
+    /// 没读过就写「0 项」等于凭空断言一次。
+    private var automationSubtitle: String {
+        guard model.schedule.loaded else { return "定时重启、Wi-Fi 开关、指示灯" }
+        let count = model.schedule.activeCount
+        return count == 0 ? "定时重启、Wi-Fi 开关、指示灯" : "已启用 \(count) 项定时任务"
+    }
 
     // MARK: - 外观
 

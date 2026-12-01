@@ -1402,6 +1402,110 @@ struct FanControlState: Equatable {
     // 还要处理回差带和温度墙以上两段。
 }
 
+// MARK: - 定时任务（固件 gl_timer）
+//
+// 官方「定时任务」页就是四件事：定时重启、Wi-Fi 定时开关（按频段、主 / 访客）、
+// Wi-Fi 定时切发射功率、LED / 屏幕定时。它**不自己写 crontab**：设置全落在
+// `uci gl_timer`，保存后 `restart gl_timer`，由 `/etc/init.d/gl_timer` 里的
+// convert_* 函数生成 `/tmp/gl_crontabs/crontabs.d/*`，再拼成 crond 认的 root 表。
+// 所以 App 只要读写同一份 uci，效果和官方页面完全一致（v3.6.5，证据见开发交接 §5）。
+
+/// 一组「几点开 / 几点关 + 星期几」，对应 `gl_timer.led` / `gl_timer.screen` / `<band>wifi` 段。
+struct TimerWindow: Equatable {
+    var enabled = false
+    /// 存成「当天第几分钟」而不是字符串：轮盘、摘要、写 uci 都只认这一个数。
+    var onMinutes = 7 * 60
+    var offMinutes = 22 * 60
+    /// cron 的星期表，**0 = 周日**（固件里就是 `week='0 1 2 3 4 5 6'` 这一串）。
+    var week: Set<Int> = TimerWindow.everyDay
+
+    static let everyDay: Set<Int> = Set(0...6)
+    static let workdays: Set<Int> = Set(1...5)
+    static let weekend: Set<Int> = [0, 6]
+
+    static func hhmm(_ minutes: Int) -> String {
+        String(format: "%02d:%02d", (minutes / 60) % 24, minutes % 60)
+    }
+
+    /// 写回 uci 的 `week` 值：`0 1 2 3 4 5 6`（固件的 `sed 's/ /,/g'` 就把它变成 cron 的 0-6）。
+    static func weekString(_ week: Set<Int>) -> String {
+        week.sorted().map(String.init).joined(separator: " ")
+    }
+
+    /// 「每天 / 工作日 / 周末 / 周一、周三」——摘要只有一行，中文比 `0 1 3` 好读。
+    static func weekLabel(_ week: Set<Int>) -> String {
+        if week.count == 7 { return "每天" }
+        if week == workdays { return "工作日" }
+        if week == weekend { return "周末" }
+        if week.isEmpty { return "未选" }
+        let names = ["日", "一", "二", "三", "四", "五", "六"]
+        return week.sorted().map { "周" + names[$0] }.joined(separator: "、")
+    }
+
+    var onText: String { TimerWindow.hhmm(onMinutes) }
+    var offText: String { TimerWindow.hhmm(offMinutes) }
+    var weekText: String { TimerWindow.weekLabel(week) }
+    /// 行尾摘要：`每天 07:00 开 · 22:00 关`。
+    var summary: String { "\(weekText) \(onText) 开 · \(offText) 关" }
+}
+
+/// 一个频段（含访客）的 Wi-Fi 定时开关，对应 `gl_timer.2gwifi` / `5gguestwifi` 这类段。
+struct WifiTimer: Identifiable, Equatable {
+    /// 固件里的段名：`2gwifi` / `5gwifi` / `2gguestwifi` / `mldwifi` …
+    let section: String
+    /// 固件里的频段串：`2G` / `5G` / `6G` / `MLD`。
+    let band: String
+    let guest: Bool
+    var window: TimerWindow
+
+    var id: String { section }
+
+    /// `2G` → `2.4 GHz`（和网络页的写法一致，不写「2G」，那容易被当成蜂窝网络）。
+    var bandTitle: String {
+        switch band {
+        case "2G": return "2.4 GHz"
+        case "5G": return "5 GHz"
+        case "6G": return "6 GHz"
+        case "MLD": return "多链路"
+        default: return band
+        }
+    }
+
+    var title: String { guest ? "\(bandTitle) 访客" : bandTitle }
+}
+
+/// 定时任务页的全部状态。
+struct ScheduleState: Equatable {
+    /// 有没有成功读过一次。没读过之前画骨架，不能一口咬定「全都没启用」。
+    var loaded = false
+    /// `gl_timer.global.enable`：总开关。关着时 `start_service` 一条 crontab 都不生成。
+    var cronEnabled = true
+
+    var rebootEnabled = false
+    var rebootMinutes = 3 * 60
+    var rebootWeek: Set<Int> = TimerWindow.everyDay
+
+    var led = TimerWindow()
+    /// 这台机器有没有 LED 定时段。段本身哪台都有，**能不能用取决于有没有 LED**。
+    var ledAvailable = false
+
+    var wifi: [WifiTimer] = []
+    /// 被设成「定时切换功率」的频段（`gl_timer.global.<band>_func = power_switch`）。
+    /// 本页只做开关，这些频段要先在网页后台改回「定时开关」才会出现在列表里。
+    var powerSwitchBands: [String] = []
+
+    /// 有没有任何一条任务开着（设置页那行的摘要用）。
+    var activeCount: Int {
+        (rebootEnabled ? 1 : 0)
+            + (ledAvailable && led.enabled ? 1 : 0)
+            + wifi.filter { $0.window.enabled }.count
+    }
+
+    var rebootSummary: String {
+        "\(TimerWindow.hhmm(rebootMinutes)) · \(TimerWindow.weekLabel(rebootWeek))"
+    }
+}
+
 // MARK: - 页面与采集
 
 /// 轮询跟着页面走：只有当前标签页要用的数据才会被采集。

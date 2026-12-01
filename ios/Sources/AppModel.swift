@@ -112,6 +112,11 @@ final class AppModel {
     /// 正在写风扇配置（面板里按钮转圈、同时避免连点）。
     var fanBusy = false
 
+    /// 定时任务（固件 `gl_timer`）。和风扇一样只在页面打开时读写，不进轮询。
+    var schedule = ScheduleState()
+    /// 正在写定时任务（保存按钮转圈、同时避免连点）。
+    var scheduleBusy = false
+
     var openClash = OpenClashInfo()
     /// OpenClash 的完整状态（装没装、代理模式、配置列表）是否已经成功问过一次。
     ///
@@ -4816,6 +4821,247 @@ private struct NetVap {
         return nil
     }
 
+    // MARK: - 定时任务（gl_timer）
+
+    /// 读一遍定时任务配置。
+    ///
+    /// 只读 `gl_timer` 不够：这台机器到底有哪几个频段、访客网络开没开，全在 `wireless` 里，
+    /// 两份必须同一趟取回来。分开取的话，中间任何一次失败都会让页面拿半份数据判断，
+    /// 比如「没读到 wireless」被当成「这台没有 5G」，5G 那一行就凭空消失。
+    func refreshSchedule() async {
+        guard connected else { return }
+        do {
+            let sections = parseSections(try await execute(scheduleStatusCommand))
+            // 定时配置整段没回来（通道忙、被截断）就别动：默认值是「全都没启用」，
+            // 一次读失败就会让用户以为自己的定时任务被清空了。
+            guard !(sections["TIMER"] ?? "").isEmpty else { return }
+            var next = parseSchedule(sections)
+            next.loaded = true
+            schedule = next
+        } catch {
+            return
+        }
+    }
+
+    /// 定时重启。
+    ///
+    /// `week` 空集合按「每天」写：固件拿到空 week 会生成 `* * ` 这种残句、整条被 crond 丢掉，
+    /// 用户看到的却是开关开着——这种静默失效最难查，索性在入口堵掉。
+    @discardableResult
+    func setRebootSchedule(enabled: Bool, minutes: Int, week: Set<Int>) async -> Bool {
+        let days = week.isEmpty ? TimerWindow.everyDay : week
+        return await scheduleWrite(
+            section: "reboot",
+            assignments: [
+                ("enable", enabled ? "1" : "0"),
+                ("hour", String(format: "%02d", (minutes / 60) % 24)),
+                ("min", String(format: "%02d", minutes % 60)),
+                ("week", TimerWindow.weekString(days))
+            ],
+            cronFile: "reboot",
+            enabled: enabled
+        )
+    }
+
+    /// LED 定时（开 / 关两段）。固件里 LED 是 `gl_timer.led`，执行的是
+    /// `/etc/init.d/gl_led turnon|turnoff`——和「指示灯开关」是同一套服务。
+    @discardableResult
+    func setLedSchedule(_ window: TimerWindow) async -> Bool {
+        await scheduleWrite(section: "led",
+                            assignments: turnAssignments(window),
+                            cronFile: "led",
+                            enabled: window.enabled)
+    }
+
+    /// 某个频段（含访客）的 Wi-Fi 定时开关。
+    ///
+    /// `func` / `band` / `guest` 一起写进去：段名就是这三个值拼出来的，官方 `set_wifi`
+    /// 也是这么存的；只写时间的话，段里残留的 `func` 会让固件走「切功率」那条分支。
+    @discardableResult
+    func setWifiSchedule(_ timer: WifiTimer, window: TimerWindow) async -> Bool {
+        await scheduleWrite(
+            section: timer.section,
+            assignments: turnAssignments(window) + [
+                ("func", "turn_onoff"),
+                ("band", timer.band),
+                ("guest", timer.guest ? "1" : "0")
+            ],
+            cronFile: "wifi",
+            enabled: window.enabled
+        )
+    }
+
+    private func turnAssignments(_ window: TimerWindow) -> [(String, String)] {
+        [
+            ("enable", window.enabled ? "1" : "0"),
+            ("turnon_hour", String(format: "%02d", (window.onMinutes / 60) % 24)),
+            ("turnon_min", String(format: "%02d", window.onMinutes % 60)),
+            ("turnoff_hour", String(format: "%02d", (window.offMinutes / 60) % 24)),
+            ("turnoff_min", String(format: "%02d", window.offMinutes % 60)),
+            ("week", TimerWindow.weekString(window.week))
+        ]
+    }
+
+    /// 写一组 → commit → 重启 `gl_timer`（由它重新生成 crontab）→ 回读。
+    ///
+    /// 重启是必须的：`uci commit` 只是落盘，crontab 是 `start_service` 里现拼出来的，
+    /// 不重启就要等下次开机才生效。写完顺手看一眼 crontab 文件：开关打开却一行都没生成
+    /// （总开关被关、字段被固件校验拒掉）时能当场报出来，而不是让用户明天早上发现没重启。
+    private func scheduleWrite(section: String, assignments: [(String, String)],
+                               cronFile: String, enabled: Bool) async -> Bool {
+        guard connected else { return false }
+        if scheduleBusy { return false }
+        scheduleBusy = true
+        defer { scheduleBusy = false }
+        do {
+            let output = try await execute(scheduleWriteCommand(section: section,
+                                                                assignments: assignments,
+                                                                cronFile: cronFile,
+                                                                expectEnabled: enabled))
+            guard output.contains("committed") else {
+                presentError("定时任务没有写进去：固件拒绝了这份配置")
+                return false
+            }
+            if enabled {
+                let cron = (parseSections(output)["CRON"] ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if cron.isEmpty {
+                    // 写进去了但没生效：多半是总开关被关，或字段被固件校验拒掉。
+                    // 这时不当成失败——配置确实保存了，只是要人来处理闸门。
+                    presentError("定时任务没有生效：固件没有生成 crontab，请检查路由器上的定时总开关")
+                }
+            }
+            await refreshSchedule()
+            return true
+        } catch {
+            presentError(describe(error))
+            return false
+        }
+    }
+
+    /// 把 `uci show gl_timer` + `uci show wireless` 解析成页面状态。
+    ///
+    /// **频段名单以 `wireless` 为准，不看 `gl_timer`**：`2gwifi` / `6gwifi` / `mldwifi`
+    /// 这些段是全型号共用的，MT3600BE 这种双频机上也照样存在——照着段名列表画，
+    /// 用户会看到一屏「6 GHz」「多链路」，而这台机器根本没有那套硬件。
+    private func parseSchedule(_ sections: [String: String]) -> ScheduleState {
+        var state = ScheduleState()
+
+        func split(_ text: String) -> (values: [String: [String: String]], types: [String: String]) {
+            var values: [String: [String: String]] = [:]
+            var types: [String: String] = [:]
+            for line in text.split(separator: "\n") {
+                let parts = line.split(separator: ".", maxSplits: 2,
+                                       omittingEmptySubsequences: false)
+                guard parts.count >= 2 else { continue }
+                if parts.count == 2, let eq = parts[1].firstIndex(of: "=") {
+                    // `wireless.ra0=wifi-device` 这种段声明，类型记下来给下面分设备 / 接口。
+                    types[String(parts[1][parts[1].startIndex..<eq])]
+                        = String(parts[1][parts[1].index(after: eq)...])
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+                    continue
+                }
+                guard let eq = parts[2].firstIndex(of: "=") else { continue }
+                let section = String(parts[1])
+                let key = String(parts[2][parts[2].startIndex..<eq])
+                let raw = String(parts[2][parts[2].index(after: eq)...])
+                values[section, default: [:]][key]
+                    = raw.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+            }
+            return (values, types)
+        }
+
+        let timer = split(sections["TIMER"] ?? "")
+        let wireless = split(sections["WIRELESS"] ?? "")
+
+        func int(_ text: String?, _ fallback: Int) -> Int {
+            guard let text, let value = Int(text) else { return fallback }
+            return value
+        }
+        func minutes(_ hour: String?, _ minute: String?, _ fallback: Int) -> Int {
+            let h = min(max(int(hour, fallback / 60), 0), 23)
+            let m = min(max(int(minute, fallback % 60), 0), 59)
+            return h * 60 + m
+        }
+        func week(_ text: String?) -> Set<Int> {
+            let days = Set((text ?? "").split(separator: " ")
+                .compactMap { Int($0) }.filter { (0...6).contains($0) })
+            // 空 week 等于「永不执行」，不能原样摆给用户看。
+            return days.isEmpty ? TimerWindow.everyDay : days
+        }
+        func window(_ keys: [String: String]) -> TimerWindow {
+            TimerWindow(enabled: (keys["enable"] ?? "0") == "1",
+                        onMinutes: minutes(keys["turnon_hour"], keys["turnon_min"], 7 * 60),
+                        offMinutes: minutes(keys["turnoff_hour"], keys["turnoff_min"], 22 * 60),
+                        week: week(keys["week"]))
+        }
+
+        let global = timer.values["global"] ?? [:]
+        state.cronEnabled = (global["enable"] ?? "1") != "0"
+
+        if let reboot = timer.values["reboot"] {
+            state.rebootEnabled = (reboot["enable"] ?? "0") == "1"
+            state.rebootMinutes = minutes(reboot["hour"], reboot["min"], 3 * 60)
+            state.rebootWeek = week(reboot["week"])
+        }
+
+        state.ledAvailable = !(sections["LEDS"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let led = timer.values["led"] {
+            state.led = window(led)
+        }
+
+        // 这台机器实际有哪些频段：只看 wifi-device 的 band。
+        var bands: [String] = []
+        var deviceBand: [String: String] = [:]     // 设备名 → 2G/5G/6G
+        for (name, type) in wireless.types where type == "wifi-device" {
+            guard let raw = wireless.values[name]?["band"] else { continue }
+            let band = raw.uppercased()             // band 的值是 2g / 5g / 6g
+            guard ["2G", "5G", "6G"].contains(band) else { continue }
+            deviceBand[name] = band
+            if !bands.contains(band) { bands.append(band) }
+        }
+        bands.sort { order($0) < order($1) }
+
+        // 访客网络只列开着的：给一个已经关掉的 SSID 排时间表，用户点保存后什么都不会发生。
+        var guestActive: Set<String> = []
+        for (name, type) in wireless.types where type == "wifi-iface" {
+            let keys = wireless.values[name] ?? [:]
+            guard keys["guest"] == "1", keys["mode"] == "ap" else { continue }
+            guard let device = keys["device"], let band = deviceBand[device] else { continue }
+            if keys["disabled"] != "1" { guestActive.insert(band) }
+        }
+
+        for band in bands {
+            // 固件按 `gl_timer.global.<band>_func` 决定这个频段走哪条分支，
+            // 是「切功率」时本页写的 `turnon_*` 根本不会被读——宁可明说，别给假开关。
+            if (global["\(band)_func"] ?? "turn_onoff") == "power_switch" {
+                state.powerSwitchBands.append(band)
+                continue
+            }
+            let prefix = band.lowercased()
+            if let keys = timer.values["\(prefix)wifi"] {
+                state.wifi.append(WifiTimer(section: "\(prefix)wifi", band: band,
+                                            guest: false, window: window(keys)))
+            }
+            if guestActive.contains(band), let keys = timer.values["\(prefix)guestwifi"] {
+                state.wifi.append(WifiTimer(section: "\(prefix)guestwifi", band: band,
+                                            guest: true, window: window(keys)))
+            }
+        }
+
+        return state
+    }
+
+    private func order(_ band: String) -> Int {
+        switch band {
+        case "2G": return 0
+        case "5G": return 1
+        case "6G": return 2
+        default: return 9
+        }
+    }
+
     // MARK: - Parsing
 
     private func parseOpenClashInfo(_ sections: [String: String],
@@ -5667,6 +5913,51 @@ private extension AppModel {
     /// 把任意字符串塞进 shell 的单引号里。值里可能有中文、空格、`$`、甚至换行。
     func shQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// 读定时任务：`gl_timer`（设置）+ `wireless`（这台机器有哪些频段、访客开没开）
+    /// + `/sys/class/leds`（有没有指示灯）。
+    ///
+    /// 三段同一趟取回，理由见 `refreshSchedule`。
+    var scheduleStatusCommand: String {
+        lowPriority("""
+        echo @@TIMER
+        uci -q show gl_timer 2>/dev/null
+        echo @@WIRELESS
+        uci -q show wireless 2>/dev/null
+        echo @@LEDS
+        ls /sys/class/leds 2>/dev/null | head -5
+        true
+        """)
+    }
+
+    /// 写定时任务：逐项 `uci set` → commit → 重启 `gl_timer` → 打印生成的 crontab。
+    ///
+    /// 值用双引号包住整个 `键=值`：`week` 是 `0 1 2 3 4 5 6` 这种带空格的值，
+    /// 不加引号会被 shell 拆成七段，uci 只拿到 `0`，于是「只在周日生效」。
+    func scheduleWriteCommand(section: String, assignments: [(String, String)],
+                              cronFile: String, expectEnabled: Bool) -> String {
+        var lines: [String] = []
+        // 段不存在时先建出来，且**必须带上类型**：`uci set gl_timer.reboot.enable=1`
+        // 在段不存在时会造一个没有类型的匿名段，`config_foreach ... timer` 直接跳过它，
+        // 于是配置写进去了、crontab 却一条没有——最难查的那种「保存成功但不生效」。
+        if expectEnabled {
+            lines.append("uci -q get gl_timer.global.enable >/dev/null 2>&1 || uci -q set \"gl_timer.global=global\"")
+            // 固件的总闸门：关着时 `start_service` 一条 crontab 都不生成。
+            // 用户是来「开一条任务」的，顺手把它打开比让他去网页后台找一遍强。
+            lines.append("uci -q set \"gl_timer.global.enable=1\"")
+        }
+        lines.append("uci -q get gl_timer.\(section).enable >/dev/null 2>&1 || uci -q set \"gl_timer.\(section)=timer\"")
+        for (key, value) in assignments {
+            lines.append("uci -q set \"gl_timer.\(section).\(key)=\(value)\"")
+        }
+        lines.append("uci -q commit gl_timer 2>/dev/null && echo committed")
+        lines.append("/etc/init.d/gl_timer restart >/dev/null 2>&1")
+        lines.append("sleep 1")
+        lines.append("echo @@CRON")
+        lines.append("cat /tmp/gl_crontabs/crontabs.d/\(cronFile) 2>/dev/null")
+        lines.append("true")
+        return lines.joined(separator: "; ")
     }
 
     /// 读订阅列表。
