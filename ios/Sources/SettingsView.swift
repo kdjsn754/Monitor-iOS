@@ -391,9 +391,9 @@ struct SettingsView: View {
     /// 摘要只在**真的读过一次**之后才报数：设置页自己不主动去读定时配置，
     /// 没读过就写「0 项」等于凭空断言一次。
     private var automationSubtitle: String {
-        guard model.schedule.loaded else { return "定时重启、Wi-Fi 开关、指示灯" }
+        guard model.schedule.loaded else { return "定时重启、Wi-Fi 定时、指示灯" }
         let count = model.schedule.activeCount
-        return count == 0 ? "定时重启、Wi-Fi 开关、指示灯" : "已启用 \(count) 项定时任务"
+        return count == 0 ? "定时重启、Wi-Fi 定时、指示灯" : "已启用 \(count) 项定时任务"
     }
 
     // MARK: - 外观

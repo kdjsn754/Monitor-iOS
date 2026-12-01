@@ -1402,107 +1402,256 @@ struct FanControlState: Equatable {
     // 还要处理回差带和温度墙以上两段。
 }
 
-// MARK: - 定时任务（固件 gl_timer）
+// MARK: - 定时任务（固件 gl_timer，v3.6.6 从零重写）
 //
-// 官方「定时任务」页就是四件事：定时重启、Wi-Fi 定时开关（按频段、主 / 访客）、
-// Wi-Fi 定时切发射功率、LED / 屏幕定时。它**不自己写 crontab**：设置全落在
-// `uci gl_timer`，保存后 `restart gl_timer`，由 `/etc/init.d/gl_timer` 里的
-// convert_* 函数生成 `/tmp/gl_crontabs/crontabs.d/*`，再拼成 crond 认的 root 表。
-// 所以 App 只要读写同一份 uci，效果和官方页面完全一致（v3.6.5，证据见开发交接 §5）。
+// 依据 REA 逆向 `/etc/init.d/gl_timer`、`/usr/bin/gl_timer_control_wifi`、
+// `oui-httpd/rpc/timer` 与官方前端 `gl-sdk4-ui-timedtask.common.js`：
+// 1. `gl_timer.global.<BAND>_func` 决定该频段走 `turn_onoff` 还是 `power_switch`；
+// 2. `turn_onoff` 下同时管理主网络（`<band>wifi`）与访客网络（`<band>guestwifi`，受
+//    `glconfig.general.mode == router` 与 `network.lan.ipaddr != network.guest.ipaddr` 约束）；
+// 3. `power_switch` 写 `<band>txpowerwifi`（`MLD` 仅支持 `turn_onoff`）；
+// 4. `week` 为 0–6（0 = 周日），空格分隔存入 uci，`gl_timer` 转成逗号后交给 crond。
 
-/// 一组「几点开 / 几点关 + 星期几」，对应 `gl_timer.led` / `gl_timer.screen` / `<band>wifi` 段。
-struct TimerWindow: Equatable {
-    var enabled = false
-    /// 存成「当天第几分钟」而不是字符串：轮盘、摘要、写 uci 都只认这一个数。
-    var onMinutes = 7 * 60
-    var offMinutes = 22 * 60
-    /// cron 的星期表，**0 = 周日**（固件里就是 `week='0 1 2 3 4 5 6'` 这一串）。
-    var week: Set<Int> = TimerWindow.everyDay
-
+/// 星期集合与时间字符串工具（0 = 周日，1…6 = 周一…周六）。
+enum TimerWeek {
     static let everyDay: Set<Int> = Set(0...6)
     static let workdays: Set<Int> = Set(1...5)
     static let weekend: Set<Int> = [0, 6]
 
     static func hhmm(_ minutes: Int) -> String {
-        String(format: "%02d:%02d", (minutes / 60) % 24, minutes % 60)
+        let clamped = ((minutes % 1440) + 1440) % 1440
+        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
     }
 
-    /// 写回 uci 的 `week` 值：`0 1 2 3 4 5 6`（固件的 `sed 's/ /,/g'` 就把它变成 cron 的 0-6）。
-    static func weekString(_ week: Set<Int>) -> String {
-        week.sorted().map(String.init).joined(separator: " ")
+    /// 写回 uci 的空格分隔值；空集合兜底为每天，避免固件生成残缺 cron 行被静默丢弃。
+    static func uciValue(_ week: Set<Int>) -> String {
+        let valid = week.filter { (0...6).contains($0) }
+        let target = valid.isEmpty ? everyDay : valid
+        return target.sorted().map(String.init).joined(separator: " ")
     }
 
-    /// 「每天 / 工作日 / 周末 / 周一、周三」——摘要只有一行，中文比 `0 1 3` 好读。
-    static func weekLabel(_ week: Set<Int>) -> String {
-        if week.count == 7 { return "每天" }
-        if week == workdays { return "工作日" }
-        if week == weekend { return "周末" }
-        if week.isEmpty { return "未选" }
+    static func parse(_ raw: String?) -> Set<Int> {
+        let tokens = (raw ?? "").split { $0 == " " || $0 == "," }
+        let days = Set(tokens.compactMap { Int($0) }.filter { (0...6).contains($0) })
+        return days.isEmpty ? everyDay : days
+    }
+
+    static func label(_ week: Set<Int>) -> String {
+        let days = week.filter { (0...6).contains($0) }
+        if days.count == 7 { return "每天" }
+        if days == workdays { return "工作日" }
+        if days == weekend { return "周末" }
+        if days.isEmpty { return "每天" }
         let names = ["日", "一", "二", "三", "四", "五", "六"]
-        return week.sorted().map { "周" + names[$0] }.joined(separator: "、")
+        return days.sorted().map { "周" + names[$0] }.joined(separator: "、")
     }
-
-    var onText: String { TimerWindow.hhmm(onMinutes) }
-    var offText: String { TimerWindow.hhmm(offMinutes) }
-    var weekText: String { TimerWindow.weekLabel(week) }
-    /// 行尾摘要：`每天 07:00 开 · 22:00 关`。
-    var summary: String { "\(weekText) \(onText) 开 · \(offText) 关" }
 }
 
-/// 一个频段（含访客）的 Wi-Fi 定时开关，对应 `gl_timer.2gwifi` / `5gguestwifi` 这类段。
-struct WifiTimer: Identifiable, Equatable {
-    /// 固件里的段名：`2gwifi` / `5gwifi` / `2gguestwifi` / `mldwifi` …
-    let section: String
-    /// 固件里的频段串：`2G` / `5G` / `6G` / `MLD`。
+/// Wi-Fi 频段的定时工作模式（对应 `gl_timer.global.<BAND>_func`）。
+enum TimerWifiMode: String, CaseIterable, Identifiable, Equatable {
+    case turnOnOff = "turn_onoff"
+    case powerSwitch = "power_switch"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .turnOnOff: return "开启 / 关闭"
+        case .powerSwitch: return "切换发射功率"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .turnOnOff: return "开/关"
+        case .powerSwitch: return "切功率"
+        }
+    }
+}
+
+/// 定时切换发射功率的档位（对应 `gl_timer` 与 `gl_timer_control_wifi` 校验白名单）。
+enum TimerTxPower: String, CaseIterable, Identifiable, Equatable {
+    case max = "Max"
+    case high = "High"
+    case medium = "Medium"
+    case low = "Low"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .max: return "最大"
+        case .high: return "高"
+        case .medium: return "中"
+        case .low: return "低"
+        }
+    }
+
+    static func parse(_ raw: String?) -> TimerTxPower {
+        switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "high": return .high
+        case "medium": return .medium
+        case "low": return .low
+        default: return .max
+        }
+    }
+}
+
+/// 一组「开始 / 结束」时段配置（主/访客 Wi-Fi 开关、指示灯、屏幕共用）。
+struct TimerRange: Equatable {
+    var enabled = false
+    var startMinutes = 7 * 60
+    var endMinutes = 22 * 60
+    var week: Set<Int> = TimerWeek.everyDay
+
+    var isOvernight: Bool { endMinutes < startMinutes }
+    var isSameTime: Bool { startMinutes == endMinutes }
+    var startText: String { TimerWeek.hhmm(startMinutes) }
+    var endText: String { TimerWeek.hhmm(endMinutes) }
+    var weekText: String { TimerWeek.label(week) }
+
+    func summary(startLabel: String = "开", endLabel: String = "关") -> String {
+        let nextPrefix = isOvernight ? "次日 " : ""
+        return "\(weekText) \(startText)\(startLabel) · \(nextPrefix)\(endText)\(endLabel)"
+    }
+}
+
+/// 定时重启配置（对应 `gl_timer.reboot`）。
+struct TimerRebootConfig: Equatable {
+    var enabled = false
+    var minutes = 3 * 60
+    var week: Set<Int> = TimerWeek.everyDay
+
+    var timeText: String { TimerWeek.hhmm(minutes) }
+    var weekText: String { TimerWeek.label(week) }
+    var summary: String { "\(weekText) · \(timeText)" }
+}
+
+/// Wi-Fi 定时切换发射功率配置（对应 `gl_timer.<prefix>txpowerwifi`）。
+struct TimerPowerConfig: Equatable {
+    var enabled = false
+    var switchMinutes = 22 * 60
+    var restoreMinutes = 7 * 60
+    var switchPower: TimerTxPower = .low
+    var restorePower: TimerTxPower = .max
+    var week: Set<Int> = TimerWeek.everyDay
+
+    var isOvernight: Bool { restoreMinutes < switchMinutes }
+    var isSameTime: Bool { switchMinutes == restoreMinutes }
+    var switchText: String { TimerWeek.hhmm(switchMinutes) }
+    var restoreText: String { TimerWeek.hhmm(restoreMinutes) }
+    var weekText: String { TimerWeek.label(week) }
+
+    var summary: String {
+        let nextPrefix = isOvernight ? "次日 " : ""
+        return "\(switchText)→\(switchPower.title) · \(nextPrefix)\(restoreText)→\(restorePower.title)"
+    }
+}
+
+/// 按物理频段（或 MLO）聚合的 Wi-Fi 定时配置。
+struct TimerWifiBand: Identifiable, Equatable {
+    /// 固件标准标识：`6G` / `5G` / `2G` / `MLD`。
     let band: String
-    let guest: Bool
-    var window: TimerWindow
+    var mode: TimerWifiMode = .turnOnOff
+    var main = TimerRange()
+    var guest = TimerRange()
+    var power = TimerPowerConfig()
+    /// `router` 模式下且该频段存在访客 VAP（未受限于未建）时为 `true`。
+    var guestAvailable = false
 
-    var id: String { section }
+    var id: String { band }
 
-    /// `2G` → `2.4 GHz`（和网络页的写法一致，不写「2G」，那容易被当成蜂窝网络）。
-    var bandTitle: String {
+    var supportsPowerSwitch: Bool { band != "MLD" }
+    var effectiveMode: TimerWifiMode { supportsPowerSwitch ? mode : .turnOnOff }
+
+    var title: String {
         switch band {
-        case "2G": return "2.4 GHz"
-        case "5G": return "5 GHz"
         case "6G": return "6 GHz"
-        case "MLD": return "多链路"
+        case "5G": return "5 GHz"
+        case "2G": return "2.4 GHz"
+        case "MLD": return "多链路 (MLO)"
         default: return band
         }
     }
 
-    var title: String { guest ? "\(bandTitle) 访客" : bandTitle }
-}
-
-/// 定时任务页的全部状态。
-struct ScheduleState: Equatable {
-    /// 有没有成功读过一次。没读过之前画骨架，不能一口咬定「全都没启用」。
-    var loaded = false
-    /// `gl_timer.global.enable`：总开关。关着时 `start_service` 一条 crontab 都不生成。
-    var cronEnabled = true
-
-    var rebootEnabled = false
-    var rebootMinutes = 3 * 60
-    var rebootWeek: Set<Int> = TimerWindow.everyDay
-
-    var led = TimerWindow()
-    /// 这台机器有没有 LED 定时段。段本身哪台都有，**能不能用取决于有没有 LED**。
-    var ledAvailable = false
-
-    var wifi: [WifiTimer] = []
-    /// 被设成「定时切换功率」的频段（`gl_timer.global.<band>_func = power_switch`）。
-    /// 本页只做开关，这些频段要先在网页后台改回「定时开关」才会出现在列表里。
-    var powerSwitchBands: [String] = []
-
-    /// 有没有任何一条任务开着（设置页那行的摘要用）。
-    var activeCount: Int {
-        (rebootEnabled ? 1 : 0)
-            + (ledAvailable && led.enabled ? 1 : 0)
-            + wifi.filter { $0.window.enabled }.count
+    var shortTitle: String {
+        switch band {
+        case "6G": return "6G"
+        case "5G": return "5G"
+        case "2G": return "2.4G"
+        case "MLD": return "MLO"
+        default: return band
+        }
     }
 
-    var rebootSummary: String {
-        "\(TimerWindow.hhmm(rebootMinutes)) · \(TimerWindow.weekLabel(rebootWeek))"
+    private var sectionPrefix: String { band.lowercased() }
+    var mainSection: String { "\(sectionPrefix)wifi" }
+    var guestSection: String { "\(sectionPrefix)guestwifi" }
+    var powerSection: String { "\(sectionPrefix)txpowerwifi" }
+
+    var isAnyEnabled: Bool {
+        switch effectiveMode {
+        case .turnOnOff:
+            return main.enabled || (guestAvailable && guest.enabled)
+        case .powerSwitch:
+            return power.enabled
+        }
+    }
+
+    var activeSummary: String {
+        switch effectiveMode {
+        case .powerSwitch:
+            return power.enabled ? power.summary : "未启用 · 切换发射功率"
+        case .turnOnOff:
+            var parts: [String] = []
+            if main.enabled {
+                parts.append("主网 \(main.summary())")
+            }
+            if guestAvailable && guest.enabled {
+                parts.append("访客 \(guest.summary())")
+            }
+            if parts.isEmpty {
+                return guestAvailable ? "主网与访客均未启用" : "未启用 · 开启 / 关闭"
+            }
+            return parts.joined(separator: " · ")
+        }
+    }
+}
+
+/// 定时任务页完整状态（v3.6.6）。
+struct ScheduleState: Equatable {
+    var loaded = false
+    var loadError: String? = nil
+
+    var routerTimeText = ""
+    var routerTimeZone = ""
+    var cronEnabled = true
+
+    var routerMode = "router"
+    var lanGuestConflict = false
+
+    var reboot = TimerRebootConfig()
+    var ledAvailable = false
+    var led = TimerRange()
+    var screenAvailable = false
+    var screen = TimerRange()
+
+    var wifiBands: [TimerWifiBand] = []
+
+    var activeCount: Int {
+        var count = reboot.enabled ? 1 : 0
+        if ledAvailable && led.enabled { count += 1 }
+        if screenAvailable && screen.enabled { count += 1 }
+        for item in wifiBands {
+            switch item.effectiveMode {
+            case .turnOnOff:
+                if item.main.enabled { count += 1 }
+                if item.guestAvailable && item.guest.enabled { count += 1 }
+            case .powerSwitch:
+                if item.power.enabled { count += 1 }
+            }
+        }
+        return count
     }
 }
 
