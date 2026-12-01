@@ -538,24 +538,88 @@ private struct PanelWebView: UIViewRepresentable {
             progress.wrappedValue = 0
         }
 
+        /// 自动填登录（v3.6.4：补上 GL 官方后台）。
+        ///
+        /// 两套界面的登录方式完全不同，脚本里各走一支：
+        ///
+        /// 1. **LuCI**：标准表单，`input[name=luci_username]` / `luci_password`，
+        ///    填完 `form.submit()` 就行。
+        /// 2. **GL 官方后台**（80 端口那套 Vue + Element UI）：输入框**没有 name 属性**，
+        ///    提交也不走表单，而是 `.login-btn` 上挂着 `handleLogin`——它自己
+        ///    `challenge` → `crypt` → `getHash` 计算摘要再 `login`。
+        ///    所以这里只能「像人一样填、再点按钮」：给 `input` 派发原生的 `input` 事件让
+        ///    `v-model` 收到值，然后 `click()` 那颗按钮，摘要由页面自己算。
+        ///    以前只认 `input[name=username]`，官方页永远匹配不上，就是「80 端口不会自动登录」。
+        ///
+        /// 失败（表单还没渲染出来）返回 false，Swift 这边隔一会儿再试一次。
         private func attemptAutoLogin() {
             guard let webView,
                   let user = autoLoginUser, !user.isEmpty,
                   let password = autoLoginPassword, !password.isEmpty,
-                  autoLoginAttempts < 2 else { return }
+                  autoLoginAttempts < 4 else { return }
             autoLoginAttempts += 1
 
-            let delay = 0.35 * Double(autoLoginAttempts)
+            let delay = 0.45 * Double(autoLoginAttempts)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak webView] in
                 guard let self, let webView else { return }
                 let script = """
                 (function(){
+                  var USER=\(Self.jsString(user));
+                  var PASS=\(Self.jsString(password));
+
+                  // ---- ① LuCI：标准表单，直接提交 ----
                   var u=document.querySelector('input[name="luci_username"]')||document.querySelector('input[name="username"]');
                   var p=document.querySelector('input[name="luci_password"]')||document.querySelector('input[name="password"]');
-                  if(!u||!p||!u.form){return false;}
-                  u.value=\(Self.jsString(user));
-                  p.value=\(Self.jsString(password));
-                  u.form.submit();
+                  if(u&&p&&u.form){
+                    u.value=USER;
+                    p.value=PASS;
+                    u.form.submit();
+                    return true;
+                  }
+
+                  // ---- ② GL 官方后台：Vue + Element UI ----
+                  // 输入框长得像 <div class="el-input inp"><input class="el-input__inner"></div>，
+                  // 既没有 name 也没有 id，只能从登录卡片里按 type 认。
+                  var scope=document.querySelector('.login-form')||document.querySelector('.form-container');
+                  if(!scope){return false;}
+                  var inputs=scope.querySelectorAll('input');
+                  if(!inputs.length){return false;}
+
+                  var pw=null, un=null;
+                  for(var i=0;i<inputs.length;i++){
+                    var t=(inputs[i].getAttribute('type')||'text').toLowerCase();
+                    if(t==='password'){ if(!pw){pw=inputs[i];} }
+                    else if(!un){ un=inputs[i]; }
+                  }
+                  if(!pw){return false;}
+
+                  function fire(el,v){
+                    el.value=v;
+                    el.dispatchEvent(new Event('input',{bubbles:true}));
+                    el.dispatchEvent(new Event('change',{bubbles:true}));
+                  }
+
+                  // 企业版固件（firmwareCategory 2b）才有用户名那一行，普通机型是密码单框。
+                  if(un&&!un.value){ fire(un,USER); }
+                  fire(pw,PASS);
+
+                  var btn=document.querySelector('.login-btn button')
+                       || document.querySelector('.login-btn .btn-item')
+                       || document.querySelector('.login-btn');
+                  if(!btn){return false;}
+                  // 等 v-model 落到组件状态上再点，紧接着点会 validate 到旧值。
+                  setTimeout(function(){
+                    btn.click();
+                    // 兜底：点完还停在登录页，说明那颗按钮没接住 click（不同版本的
+                    // gl-button 结构不一样）。官方页在密码框上挂了 Enter 键的 keyup，
+                    // 直接派发一次键盘事件，效果等于用户按回车。
+                    setTimeout(function(){
+                      if(!document.querySelector('.login-form')){return;}
+                      pw.dispatchEvent(new KeyboardEvent('keyup',{
+                        key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true
+                      }));
+                    },1600);
+                  },120);
                   return true;
                 })();
                 """
