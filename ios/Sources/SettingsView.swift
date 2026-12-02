@@ -3,13 +3,10 @@ import UIKit
 import PhotosUI
 
 /// 设置页：顶部一张「路由器」卡把当前连接、切换、新建、编辑、网页后台全收进去，
-/// 下面依次是外观、背景、关于、断开。
+/// 下面依次是外观（浅/深主题 + 自定义背景）、自动化、概览模块、关于、断开。
 /// （v3.1.7：「采集与刷新」整张卡与它的二级页都删了，刷新间隔固定 2 秒。）
 struct SettingsView: View {
     @Environment(AppModel.self) private var model: AppModel
-    // v1.28.26：默认值从 "system" 改成 "light"——「跟随系统」这个选项已经删了，
-    // 新装用户不该落在一个界面上不存在的状态上。老用户的 "system" 由 RootView 迁移。
-    @AppStorage("themeMode") private var themeMode = "light"
     @State private var confirmLogout = false
     @State private var editorRoute: ConnectionEditorRoute?
     @State private var webPanelTarget: PanelTarget?
@@ -30,9 +27,9 @@ struct SettingsView: View {
                         .fullScreenCover(item: $webPanelTarget) { target in
                             PanelView(target: target)
                         }
-                    appearanceCard
+                    AppearanceCard()
                     automationCard
-                    BackgroundCard()
+                    overviewModulesCard
                     aboutCard
                     dangerCard
                 }
@@ -396,85 +393,35 @@ struct SettingsView: View {
         return count == 0 ? "定时重启、Wi-Fi 定时、指示灯" : "已启用 \(count) 项定时任务"
     }
 
-    // MARK: - 外观
+    // MARK: - 概览模块
 
-    private struct ThemeOption: Identifiable {
-        let id: String
-        let title: String
-        let icon: String
-    }
-
-    /// v1.28.26 起只剩两项（用户：「把外观跟随系统去掉，浅色跟深色加上太阳月亮图标」）。
-    ///
-    /// 图标固定用实心版，不做「选中实心 / 未选中空心」那套：
-    /// `moon` 的轮廓在 15pt 下是一条细弧，看着像个括号，认不出是月亮；
-    /// 统一实心之后形状始终一致，选中与否交给底色和文字颜色区分。
-    ///
-    /// v2.3.8 换了整颗按钮的做法（用户：「这个风格重新设计看看预览」→ 选了无描边胶囊）：
-    /// 以前两颗都描边、未选中那颗还有一圈淡蓝边，看着像「都在待命」，分不清当前值；
-    /// 现在**去描边**，只靠底色区分——选中浅蓝底 `blue 14%` + 蓝字，
-    /// 未选中系统填充灰 `secondarySystemFill` + 次级灰字。
-    /// 灰底用语义色，深色模式自动翻，不用写两套。
-    private var themeOptions: [ThemeOption] {
-        [ThemeOption(id: "light", title: "浅色", icon: "sun.max.fill"),
-         ThemeOption(id: "dark", title: "深色", icon: "moon.fill")]
-    }
-
-    private var appearanceCard: some View {
-        SectionCard("外观", icon: "circle.lefthalf.filled") {
-            VStack(spacing: 12) {
+    /// v3.6.7：从「外观」卡独立出来，排在「自动化」之后；
+    /// 原「外观」与「背景」合并至文件末尾的独立视图 `AppearanceCard`（保留原有相册选择器生命周期隔离）。
+    private var overviewModulesCard: some View {
+        SectionCard("概览模块", icon: "square.grid.2x2") {
+            NavigationLink {
+                ModuleSettingsView()
+            } label: {
                 HStack(spacing: 10) {
-                    ForEach(themeOptions) { option in
-                        Button {
-                            themeMode = option.id
-                        } label: {
-                            Label(option.title, systemImage: option.icon)
-                                .font(UI.row(themeMode == option.id ? .semibold : .regular))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(
-                                    themeMode == option.id
-                                        ? Color.blue.opacity(0.14)
-                                        : Color(uiColor: .secondarySystemFill),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(themeMode == option.id ? Color.blue : Color.secondary)
-                        }
-                        .buttonStyle(.plain)
+                    Image(systemName: "slider.horizontal.3")
+                        .foregroundStyle(.blue)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("卡片显示与排序").font(.system(size: 15))
+                        Text("显示或隐藏卡片、拖动排序")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
-
-                CardRule()
-
-                NavigationLink {
-                    ModuleSettingsView()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "square.grid.2x2")
-                            .foregroundStyle(.blue)
-                            .frame(width: 20)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("概览模块").font(.system(size: 15))
-                            Text("显示或隐藏卡片、拖动排序")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 6)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
     }
-
-    // MARK: - 背景（自定义图片 + 透明度）
-
-    /// 卡片本体搬到文件末尾的 `BackgroundCard`：它要自己托管系统相册选择器，
-    /// 留在这一层会被本页任何一次重新求值牵连（选择器被重建 = 相册跳回顶部）。
 
     // MARK: - 采集与刷新
     // v3.1.7：整张卡连同二级页（PollSettingsView）一起删掉。刷新节奏固定 2 秒，
@@ -846,9 +793,9 @@ private enum BackgroundRoute: Identifiable {
     }
 }
 
-/// 自定义背景卡（v2.4.11 从 `SettingsView` 里拆出来）。
+/// 外观卡（v3.6.7 将浅/深主题切换与原 `BackgroundCard` 合并；背景部分自 v2.4.11 起独立于 `SettingsView`）。
 ///
-/// **为什么非拆不可**：这一块要弹相册，而 `SettingsView` 的本体会因为 `model`
+/// **为什么必须独立成子视图**：这一块要弹系统相册，而 `SettingsView` 的本体会因为 `model`
 /// 的任何变化重新求值（连接状态、重连、轮询回来的数据都算）。弹窗宿主视图被重建
 /// 一次，系统就可能把选择器再呈现一遍——用户翻相册翻到一半，弹窗自己刷回顶部
 /// （v2.4.11 的第一条反馈就是这么坏的）。
@@ -857,8 +804,11 @@ private enum BackgroundRoute: Identifiable {
 /// SwiftUI 会跳过它的 `body`，弹窗的生命周期只由下面这几个 `@State` 决定。
 /// 注意这里刻意不读 `model` 的任何属性（只在闭包里调方法），否则等于又把
 /// `model` 的变化接回了 body。
-private struct BackgroundCard: View {
+private struct AppearanceCard: View {
     @Environment(AppModel.self) private var model
+    // v1.28.26：默认值从 "system" 改成 "light"——「跟随系统」这个选项已经删了，
+    // 新装用户不该落在一个界面上不存在的状态上。老用户的 "system" 由 RootView 迁移。
+    @AppStorage("themeMode") private var themeMode = "light"
     @State private var store = BackgroundImageStore.shared
     /// 当前盖在设置页上的那个全屏路由（v2.4.12）。
     ///
@@ -879,14 +829,38 @@ private struct BackgroundCard: View {
     /// 正在把选中的原图读出来（iCloud 照片要等几秒）。
     @State private var readingPick = false
 
+    private struct ThemeOption: Identifiable {
+        let id: String
+        let title: String
+        let icon: String
+    }
+
+    /// v1.28.26 起只剩两项（用户：「把外观跟随系统去掉，浅色跟深色加上太阳月亮图标」）。
+    ///
+    /// 图标固定用实心版，不做「选中实心 / 未选中空心」那套：
+    /// `moon` 的轮廓在 15pt 下是一条细弧，看着像个括号，认不出是月亮；
+    /// 统一实心之后形状始终一致，选中与否交给底色和文字颜色区分。
+    ///
+    /// v2.3.8 换了整颗按钮的做法（用户：「这个风格重新设计看看预览」→ 选了无描边胶囊）：
+    /// 以前两颗都描边、未选中那颗还有一圈淡蓝边，看着像「都在待命」，分不清当前值；
+    /// 现在**去描边**，只靠底色区分——选中浅蓝底 `blue 14%` + 蓝字，
+    /// 未选中系统填充灰 `secondarySystemFill` + 次级灰字。
+    /// 灰底用语义色，深色模式自动翻，不用写两套。
+    private var themeOptions: [ThemeOption] {
+        [ThemeOption(id: "light", title: "浅色", icon: "sun.max.fill"),
+         ThemeOption(id: "dark", title: "深色", icon: "moon.fill")]
+    }
+
     /// 系统选择器或裁切页任意一个还盖在屏幕上，就算「有系统浮层」。
     /// 报给 `AppModel` 后，这期间回前台不会触发重连——重连会把根视图整套换掉，
     /// 选择器被顺手关掉，同样是「翻到一半被打断」。
     private var modalBusy: Bool { route != nil || pickerPresented || readingPick }
 
     var body: some View {
-        SectionCard("背景", icon: "photo") {
+        SectionCard("外观", icon: "circle.lefthalf.filled") {
             VStack(spacing: 12) {
+                themeRow
+                CardRule()
                 header
                 if store.isOn { opacityRow }
                 actions
@@ -928,6 +902,29 @@ private struct BackgroundCard: View {
                                        store.apply(cropped: cropped, original: image)
                                        self.route = nil
                                    })
+            }
+        }
+    }
+
+    private var themeRow: some View {
+        HStack(spacing: 10) {
+            ForEach(themeOptions) { option in
+                Button {
+                    themeMode = option.id
+                } label: {
+                    Label(option.title, systemImage: option.icon)
+                        .font(UI.row(themeMode == option.id ? .semibold : .regular))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(
+                            themeMode == option.id
+                                ? Color.blue.opacity(0.14)
+                                : Color(uiColor: .secondarySystemFill),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(themeMode == option.id ? Color.blue : Color.secondary)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
