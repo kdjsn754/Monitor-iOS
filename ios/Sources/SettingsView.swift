@@ -103,70 +103,24 @@ struct SettingsView: View {
                     }
                 }
             }
-            // v3.6.3：网页后台选择器。两颗入口其实就是同一台机器的两个端口
-            // （官方 80 / LuCI 8080），把地址写在每一行下面，选之前就知道会进哪一页。
+            // v3.6.8：重新设计网页后台选择弹窗：磨砂玻璃主卡 + 双色磁贴 + 端口胶囊 + 轻圆关闭钮 + 快捷修改端口。
             .overlay {
-                if showPanelChoice {
-                    SheetOverlay(onDismiss: { showPanelChoice = false }) {
-                        SheetOverlayCard {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("打开路由器网页后台")
-                                    .font(.system(size: 17, weight: .semibold))
-                                Text("选择要进入的页面")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            VStack(spacing: 8) {
-                                panelChoiceRow(.official)
-                                panelChoiceRow(.luci)
-                            }
-
-                            SheetOverlayButton(title: "取消") { showPanelChoice = false }
-                        }
-                    }
+                if showPanelChoice, let profile = model.currentProfile {
+                    WebPanelChoiceOverlay(
+                        routerName: routerTitle,
+                        profile: profile,
+                        onSelect: { kind in openWebPanel(kind) },
+                        onEditPorts: {
+                            showPanelChoice = false
+                            openEditor(profile)
+                        },
+                        onDismiss: { showPanelChoice = false }
+                    )
+                    .transition(.opacity)
                 }
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showPanelChoice)
         }
-    }
-
-    /// 浮层里的一行入口：左边图标 + 名称 + 地址，右边一个 >。
-    private func panelChoiceRow(_ kind: RouterWebKind) -> some View {
-        Button {
-            openWebPanel(kind)
-        } label: {
-            HStack(spacing: 11) {
-                Image(systemName: kind == .official
-                      ? "house"
-                      : "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.blue)
-                    .frame(width: 22)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(kind.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    if let profile = model.currentProfile {
-                        Text(kind.address(for: profile))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 54)
-            .background(Color.primary.opacity(0.06),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .cardTapShape()
-        }
-        .buttonStyle(.plain)
     }
 
     /// 关掉浮层、按选中的那一页开全屏 WebView。
@@ -388,9 +342,9 @@ struct SettingsView: View {
     /// 摘要只在**真的读过一次**之后才报数：设置页自己不主动去读定时配置，
     /// 没读过就写「0 项」等于凭空断言一次。
     private var automationSubtitle: String {
-        guard model.schedule.loaded else { return "定时重启、Wi-Fi 定时、指示灯" }
+        guard model.schedule.loaded else { return "指示灯、定时重启、Wi-Fi 定时" }
         let count = model.schedule.activeCount
-        return count == 0 ? "定时重启、Wi-Fi 定时、指示灯" : "已启用 \(count) 项定时任务"
+        return count == 0 ? "指示灯、定时重启、Wi-Fi 定时" : "已启用 \(count) 项定时任务"
     }
 
     // MARK: - 概览模块
@@ -574,6 +528,204 @@ struct SectionCard<Content: View, Accessory: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
+    }
+}
+
+// MARK: - 网页后台选择弹窗
+
+/// 网页后台双入口选择浮层（v3.6.8 重设计）：
+/// 仅压暗背景不糊全屏（遵循 v3.2.6 规范），主卡采用磨砂玻璃 + 双色功能磁贴 + 端口胶囊 + 轻圆关闭钮 + 修改端口入口。
+private struct WebPanelChoiceOverlay: View {
+    @Environment(\.colorScheme) private var scheme
+    let routerName: String
+    let profile: RouterProfile
+    let onSelect: (RouterWebKind) -> Void
+    let onEditPorts: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(scheme == .dark ? 0.42 : 0.16)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+
+            VStack(alignment: .leading, spacing: 14) {
+                headerRow
+
+                VStack(spacing: 10) {
+                    choiceTile(kind: .official)
+                    choiceTile(kind: .luci)
+                }
+
+                CardRule()
+
+                footerBar
+            }
+            .padding(20)
+            .frame(maxWidth: 340, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.16 : 0.65),
+                                  lineWidth: 0.8)
+            }
+            .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.20),
+                    radius: 32, y: 14)
+            .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .onTapGesture {}
+            .padding(.horizontal, 24)
+        }
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Color.blue.opacity(0.12))
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(Color.blue.opacity(0.22), lineWidth: 0.8)
+                RouterGlyph(size: 24, tint: .blue)
+            }
+            .frame(width: 42, height: 42)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("网页后台")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text("\(routerName) · \(profile.host)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 30)
+                    .background(Color.primary.opacity(0.08), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭")
+        }
+    }
+
+    private func choiceTile(kind: RouterWebKind) -> some View {
+        let isOfficial = kind == .official
+        let tint: Color = isOfficial ? .blue : .indigo
+        let icon = isOfficial ? "globe" : "wrench.and.screwdriver.fill"
+        let port = isOfficial ? profile.officialPortValue : profile.webPortValue
+        let subtitle = isOfficial ? "GL.iNet 图形化管理面板" : "OpenWrt 进阶系统配置"
+
+        return Button {
+            onSelect(kind)
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(tint.opacity(0.14))
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(tint.opacity(0.24), lineWidth: 0.8)
+                    Image(systemName: icon)
+                        .font(.system(size: isOfficial ? 19 : 17.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 44, height: 44)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(kind.title)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        Text(":\(port)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(tint.opacity(0.12), in: Capsule())
+                    }
+
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                ZStack {
+                    Circle()
+                        .fill(tint.opacity(0.10))
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 28, height: 28)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+            .background {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.62))
+                    .shadow(color: scheme == .dark ? .clear : Color.black.opacity(0.04),
+                            radius: 6, y: 2)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.78),
+                                  lineWidth: 0.7)
+            }
+            .cardTapShape(radius: 18)
+        }
+        .buttonStyle(PanelChoiceTileStyle())
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "key.fill")
+                    .font(.system(size: 10))
+                Text("自动填充当前连接凭据")
+                    .font(.system(size: 11.5))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.tertiary)
+
+            Spacer(minLength: 8)
+
+            Button(action: onEditPorts) {
+                HStack(spacing: 2) {
+                    Text("修改端口")
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+private struct PanelChoiceTileStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.975 : 1)
+            .opacity(configuration.isPressed ? 0.88 : 1)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 

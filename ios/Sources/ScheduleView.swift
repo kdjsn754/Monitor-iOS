@@ -74,12 +74,13 @@ struct ScheduleView: View {
                 masterOffCard
             }
 
-            rebootCard
-            wifiCard
-
             if state.ledAvailable {
                 windowCard(kind: .led, range: state.led)
             }
+
+            rebootCard
+            wifiCard
+
             if state.screenAvailable {
                 windowCard(kind: .screen, range: state.screen)
             }
@@ -351,10 +352,10 @@ struct ScheduleView: View {
             SkeletonBar(height: 36, radius: 14)
 
             ForEach(0..<3, id: \.self) { index in
-                CardPanel(index == 0 ? "定时重启" : (index == 1 ? "Wi-Fi 定时" : "指示灯定时"),
-                          icon: index == 0 ? "arrow.trianglehead.2.clockwise.rotate.90" : (index == 1 ? "wifi" : "lightbulb")) {
+                CardPanel(index == 0 ? "指示灯定时" : (index == 1 ? "定时重启" : "Wi-Fi 定时"),
+                          icon: index == 0 ? "lightbulb" : (index == 1 ? "arrow.trianglehead.2.clockwise.rotate.90" : "wifi")) {
                     VStack(spacing: 12) {
-                        ForEach(0..<(index == 1 ? 2 : 1), id: \.self) { row in
+                        ForEach(0..<(index == 2 ? 2 : 1), id: \.self) { row in
                             if row > 0 { CardRule() }
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 5) {
