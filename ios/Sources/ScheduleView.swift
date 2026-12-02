@@ -55,7 +55,12 @@ struct ScheduleView: View {
                 }
             }
         }
-        .task { await model.refreshSchedule() }
+        .task {
+            if !model.schedule.loaded {
+                model.schedule.loadError = nil
+            }
+            await model.refreshSchedule()
+        }
     }
 
     // MARK: - 主体内容

@@ -648,7 +648,7 @@ private struct WebPanelChoiceOverlay: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
 
-                        Text(":\(port)")
+                        Text(verbatim: ":\(port)")
                             .font(.system(size: 11, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(tint)

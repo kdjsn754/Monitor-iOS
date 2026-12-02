@@ -4825,30 +4825,85 @@ private struct NetVap {
 
     // MARK: - 定时任务（gl_timer，v3.6.6 从零重写）
 
-    /// 读取全部定时任务配置、硬件能力（LED / 屏幕 / 无线频段 / MLO / 访客）与路由器实时时钟。
+    /// 读取全部定时任务配置、硬件能力（LED / 屏幕 / 无线频段 / MLO / 访客）与路由器实时时钟（v3.6.9 增强断线自愈）。
     func refreshSchedule() async {
-        guard connected else { return }
-        do {
-            let output = try await execute(scheduleStatusCommand)
+        // 若正在静默重连中，先短暂等待连接恢复再读取。
+        if reconnecting {
+            for _ in 0..<25 {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                if Task.isCancelled { return }
+                if !reconnecting { break }
+            }
+        }
+        if !connected {
+            let recovered = await reconnect(force: true, quiet: true)
+            if !recovered {
+                schedule.loadError = "当前未连接到路由器，请检查连接后重试。"
+                return
+            }
+        }
+
+        func fetchOnce() async throws -> ScheduleState? {
+            let output = try await execute(scheduleStatusCommand, timeout: 20)
             let sections = parseSections(output)
             let nowText = (sections["NOW"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let hwText = (sections["HW"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let timerText = (sections["TIMER"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !nowText.isEmpty || !hwText.isEmpty || !timerText.isEmpty else {
-                if schedule.loaded {
-                    schedule.loadError = "未收到路由器定时配置响应，请重试。"
-                } else {
-                    schedule.loadError = "未收到路由器定时配置响应，请检查连接后重试。"
-                }
-                return
+            let wirelessText = (sections["WIRELESS"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !nowText.isEmpty || !hwText.isEmpty || !timerText.isEmpty || !wirelessText.isEmpty else {
+                return nil
             }
             var next = parseSchedule(sections)
             next.loaded = true
             next.loadError = nil
-            schedule = next
-        } catch {
-            schedule.loadError = describe(error)
+            return next
         }
+
+        do {
+            if let next = try await fetchOnce() {
+                schedule = next
+                return
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            // 首次失败可能是设置页空闲期间 SSH 已被路由器或系统断开，自动静默重连一次并重拉。
+            if Task.isCancelled { return }
+            let recovered = await reconnect(force: true, quiet: true)
+            if recovered {
+                do {
+                    if let next = try await fetchOnce() {
+                        schedule = next
+                        return
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    schedule.loadError = describe(error)
+                    return
+                }
+            }
+            schedule.loadError = describe(error)
+            return
+        }
+
+        let recovered = await reconnect(force: true, quiet: true)
+        if recovered {
+            do {
+                if let next = try await fetchOnce() {
+                    schedule = next
+                    return
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                schedule.loadError = describe(error)
+                return
+            }
+        }
+        schedule.loadError = schedule.loaded
+            ? "未收到路由器定时配置响应，请重试。"
+            : "未收到路由器定时配置响应，请检查连接后重试。"
     }
 
     /// 一键打开 `gl_timer.global.enable` 总闸门并重新生成全部 crontab。
@@ -6090,28 +6145,31 @@ private extension AppModel {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// 读定时任务全量状态：路由器时钟 + `gl_timer` + `wireless` + 网络冲突 + 硬件探测 + MLO + crontab（v3.6.6）。
+    /// 读定时任务全量状态：路由器时钟 + `gl_timer` + `wireless` + 网络冲突 + 硬件探测 + MLO + crontab（v3.6.9）。
+    ///
+    /// 直接发送单行 POSIX sh 命令（不套 `lowPriority` 的 `sh -c '...'` 二次引号转义），
+    /// 定时任务页仅在用户进入时低频读取一次，直发单行命令零引号/换行兼容隐患。
     var scheduleStatusCommand: String {
-        lowPriority("""
-        echo @@NOW
-        date '+%Y-%m-%d %H:%M|%Z' 2>/dev/null
-        echo @@TIMER
-        uci -q show gl_timer 2>/dev/null
-        echo @@WIRELESS
-        uci -q show wireless 2>/dev/null
-        echo @@NET
-        echo "mode=$(uci -q get glconfig.general.mode 2>/dev/null)"
-        echo "lan=$(uci -q get network.lan.ipaddr 2>/dev/null)"
-        echo "guest=$(uci -q get network.guest.ipaddr 2>/dev/null)"
-        echo @@HW
-        if [ -x /etc/init.d/gl_led ] && [ -n "$(ls -A /sys/class/leds 2>/dev/null)" ]; then echo "led=1"; else echo "led=0"; fi
-        if ubus list gl_screen >/dev/null 2>&1; then echo "screen=1"; else echo "screen=0"; fi
-        echo @@MLO
-        [ -f /etc/config/mlo ] && uci -q show mlo 2>/dev/null
-        echo @@CRON
-        cat /tmp/gl_crontabs/root 2>/dev/null
-        true
-        """)
+        [
+            "echo @@NOW",
+            "date \"+%Y-%m-%d %H:%M|%Z\" 2>/dev/null",
+            "echo @@TIMER",
+            "uci -q show gl_timer 2>/dev/null",
+            "echo @@WIRELESS",
+            "uci -q show wireless 2>/dev/null",
+            "echo @@NET",
+            "echo \"mode=$(uci -q get glconfig.general.mode 2>/dev/null)\"",
+            "echo \"lan=$(uci -q get network.lan.ipaddr 2>/dev/null)\"",
+            "echo \"guest=$(uci -q get network.guest.ipaddr 2>/dev/null)\"",
+            "echo @@HW",
+            "if [ -x /etc/init.d/gl_led ] || [ -n \"$(ls /sys/class/leds 2>/dev/null | head -n 1)\" ]; then echo \"led=1\"; else echo \"led=0\"; fi",
+            "if [ -n \"$(ubus list gl_screen 2>/dev/null)\" ]; then echo \"screen=1\"; else echo \"screen=0\"; fi",
+            "echo @@MLO",
+            "[ -f /etc/config/mlo ] && uci -q show mlo 2>/dev/null",
+            "echo @@CRON",
+            "cat /tmp/gl_crontabs/root 2>/dev/null",
+            "true"
+        ].joined(separator: "; ")
     }
 
     /// 原子提交 `gl_timer` 配置并重启服务，最后回读生成的 crontab 条目供校验。
