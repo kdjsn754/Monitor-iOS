@@ -936,6 +936,18 @@ final class AppModel {
         await bootstrapRefresh()
     }
 
+    /// 写完配置后的强制刷新：即便经历重连也要清掉路由器侧慢档快照，确保读回最新配置。
+    func forceFreshNetworkRefresh() async {
+        guard connected || activePassword != nil else { return }
+        autoReconnectPaused = false
+        if status == "连接中断" || reconnecting ||
+            (lastSuccessfulPoll.map { Date().timeIntervalSince($0) > 12 } ?? true) {
+            await reconnect(force: true)
+        }
+        guard connected else { return }
+        await bootstrapRefresh(invalidateCache: true, awaitInfo: false)
+    }
+
     /// 返回这次是否连上了。`false` 既包括「没去连」（正在连别的、密码没取到），
     /// 也包括「连了但失败」——调用方只需要知道「现在能不能用」。
     ///
@@ -1461,6 +1473,9 @@ private struct NetVap {
     private func parseRepeaterMAC(_ raw: String) -> (mode: String, address: String) {
         let text = raw.trimmingCharacters(in: .whitespaces)
         guard let comma = text.firstIndex(of: ",") else {
+            if let valid = RepeaterInfo.normalizedMAC(text) {
+                return ("manual", valid)
+            }
             return ("default", text)
         }
         let prefix = String(text[..<comma])
@@ -1468,6 +1483,7 @@ private struct NetVap {
         switch prefix {
         case "r": return ("random", address)
         case "c": return ("clone", address)
+        case "m": return ("manual", address)
         default: return ("default", address)
         }
     }
@@ -1550,6 +1566,24 @@ private struct NetVap {
         } else {
             info.uplinkIP = ""
             info.uplinkGateway = ""
+        }
+
+        info.wanUp = isUp(wanStatus)
+        if let wanObject = wanStatus,
+           let list = wanObject["ipv4-address"] as? [[String: Any]],
+           let first = list.first,
+           let address = first["address"] as? String {
+            info.wanLiveIP = address
+        } else {
+            info.wanLiveIP = ""
+        }
+        if let wanObject = wanStatus,
+           let routes = wanObject["route"] as? [[String: Any]],
+           let def = routes.first(where: { ($0["target"] as? String) == "0.0.0.0" }),
+           let hop = def["nexthop"] as? String {
+            info.wanLiveGateway = hop
+        } else {
+            info.wanLiveGateway = ""
         }
 
         // ---- 实时速率：GL 自己算好的字节/秒 ----
@@ -1647,6 +1681,8 @@ private struct NetVap {
         info.wanMask = net["network.wan.netmask"] ?? ""
         info.wanGateway = net["network.wan.gateway"] ?? ""
         info.wanDNS = net["network.wan.dns"] ?? ""
+        info.wanDisabled = net["network.wan.disabled"] == "1"
+        info.wwanDisabled = net["network.wwan.disabled"] == "1"
 
         let dhcp = uciValues(sections["DHCPCFG"])
         info.dhcpStart = dhcp["dhcp.lan.start"] ?? info.dhcpStart
@@ -2950,22 +2986,31 @@ private struct NetVap {
     /// 说的「很多时候修改不起作用」就是这一步。网络参数改走 `connect`，见
     /// `applyRepeaterNetwork`。
     @discardableResult
-    func applyRepeaterOptions(switchMode: Int,
+    func applyRepeaterOptions(autoSwitch: Bool,
                               lockBand: String,
                               smartReconnect: Bool,
                               enabled: Bool) async -> String? {
         guard connected else { return "还没连上路由器" }
 
+        let autoVal = autoSwitch ? "1" : "0"
         var lines: [String] = []
         // `@main[0]` 是出厂就有的段；万一没有（被重置过），先补一个再写。
         lines.append("uci -q get repeater.@main[0] >/dev/null 2>&1 || uci -q add repeater main")
-        // 0 不切换 / 1 自动切换 / 2 仅没网自动切换（官方三态，`auto` 存的也是这个数字）。
-        lines.append("uci -q set repeater.@main[0].auto='\(switchMode)'")
+        lines.append("uci -q set repeater.@main[0].auto='\(autoVal)'")
         lines.append("uci -q set repeater.@main[0].lock_band=\(shQuote(lockBand))")
         lines.append("uci -q set repeater.@main[0].smart_reconnect='\(smartReconnect ? "1" : "0")'")
         lines.append("uci -q set repeater.@main[0].disabled='\(enabled ? "0" : "1")'")
         lines.append("uci -q commit repeater")
-        // 回读：每项一个标记。频段选择本来可能是空串（= 自动），所以不能用「取非空行」。
+        if enabled {
+            // 防止历史旧版遗留的 `network.wwan.disabled='1'` 锁死中继接口。
+            lines.append("if [ \"$(uci -q get network.wwan.disabled 2>/dev/null)\" = '1' ]; then uci -q delete network.wwan.disabled; uci -q commit network; fi")
+        }
+        lines.append("sync")
+        // 必须通知 gl-repeater 守护进程重载配置，否则新策略不进内存。
+        lines.append("ubus call repeater reload >/dev/null 2>&1")
+        if !enabled {
+            lines.append("ubus call repeater disconnect >/dev/null 2>&1")
+        }
         lines.append("echo @@AUTO; uci -q get repeater.@main[0].auto")
         lines.append("echo @@BAND; uci -q get repeater.@main[0].lock_band")
         lines.append("echo @@SMART; uci -q get repeater.@main[0].smart_reconnect")
@@ -2977,15 +3022,37 @@ private struct NetVap {
             func read(_ key: String) -> String {
                 (sections[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            guard read("AUTO") == String(switchMode) else { return "「切换模式」没写进去" }
+            guard read("AUTO") == autoVal else { return "「自动切换网络」没写进去" }
             guard read("BAND") == lockBand else { return "「频段选择」没写进去" }
             guard read("SMART") == (smartReconnect ? "1" : "0") else { return "「智能重连」没写进去" }
             guard read("OFF") == (enabled ? "0" : "1") else { return "中继开关没写进去" }
+            return nil
+        } catch {
+            return describe(error)
+        }
+    }
 
-            // 关掉中继要真的把 STA 放掉，不然接口还挂着、页面却写「已关闭」。
-            if !enabled {
-                _ = try? await execute("ubus call repeater disconnect >/dev/null 2>&1", timeout: 30)
-            }
+    /// 断开并关闭中继（对齐 `/etc/gl-switch.d/repeater.sh off`，绝不误锁以太网）。
+    @discardableResult
+    func disconnectRepeater() async -> String? {
+        guard connected else { return "还没连上路由器" }
+        let lines = [
+            "uci -q get repeater.@main[0] >/dev/null 2>&1 || uci -q add repeater main",
+            "uci -q set repeater.@main[0].disabled='1'",
+            "uci -q commit repeater",
+            "sync",
+            "ubus call repeater reload >/dev/null 2>&1",
+            "ubus call repeater disconnect >/dev/null 2>&1",
+            "sleep 1",
+            "echo @@OFF; uci -q get repeater.@main[0].disabled",
+            "echo @@ST; ubus call repeater status 2>/dev/null | jsonfilter -e '@.state_s'"
+        ]
+        do {
+            let sections = parseSections(try await execute(lines.joined(separator: "; "), timeout: 40))
+            let off = (sections["OFF"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard off == "1" else { return "没能关闭中继（disabled=\(off)）" }
+            let state = (sections["ST"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if state == "connected" { return "中继尚未断开，请再试一次" }
             return nil
         } catch {
             return describe(error)
@@ -2993,16 +3060,10 @@ private struct NetVap {
     }
 
     /// 写「当前这条上级网络」的参数：官方 `ubus call repeater connect {...}`。
-    ///
-    /// **这条通道同时改 UCI 和运行态**（2026-11-25 真机实测：把 `auto_portal`
-    /// 从 false 改成 true 再改回来，`uci get` 与 `ubus call repeater status`
-    /// 的 `@.config.auto_portal` 同步变化，而且**不断开当前连接**——
-    /// 参数没变的字段只是更新配置，不会重新握手）。
-    ///
-    /// 改 SSID / 密码时它会重新关联；连不上会如实返回错误，而不是「写进去了」。
     @discardableResult
     func applyRepeaterNetwork(ssid: String, key: String, bssid: String,
                               disguise: Bool, autoPortal: Bool,
+                              macMode: String? = nil, macAddress: String? = nil,
                               band: String? = nil) async -> String? {
         guard connected else { return "还没连上路由器" }
         let name = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3013,7 +3074,6 @@ private struct NetVap {
         }
         let locked = bssid.trimmingCharacters(in: .whitespaces)
 
-        // JSON 交给 JSONSerialization，不手拼引号：SSID 里可能有 `"`、`\` 或中文。
         var payload: [String: Any] = [
             "ssid": name,
             "key": secret,
@@ -3023,63 +3083,60 @@ private struct NetVap {
             "remember": true,
         ]
         if !locked.isEmpty { payload["bssid"] = locked }
-        // **`macaddr` 必须原样带上**（2026-11-25 实测踩到）：`connect` 会把
-        // `/etc/config/repeater` 里这一项**整项覆盖**——不传就删掉，运行态立刻退回
-        // 「出厂 MAC」，而且 `reload` 也不会重读，只有 `/etc/init.d/repeater restart`
-        // 才恢复。用户原来的随机 MAC（`r,3A:0C:…`）就是这么丢的。
-        // 模式存在 `@network[*].macaddr` 的前缀里：`r,` 随机 / `c,` 克隆 / 无前缀出厂。
-        let mac = network.repeater
-        if !mac.macAddress.isEmpty {
-            switch mac.macMode {
-            case "random": payload["macaddr"] = "r," + mac.macAddress
-            case "clone": payload["macaddr"] = "c," + mac.macAddress
-            default: break          // 出厂：这一项本来就不存在，别传
+
+        // 对齐固件 `oui-httpd/rpc/repeater`：macaddr 必须是 JSON 对象而不是 `"r,..."` 扁平串。
+        let chosenMode = macMode ?? network.repeater.macMode
+        let rawMac = macAddress ?? network.repeater.macAddress
+        switch chosenMode {
+        case "random":
+            let addr = RepeaterInfo.normalizedMAC(rawMac) ?? RepeaterInfo.randomLocalMAC()
+            payload["macaddr"] = ["mode": "random", "macaddr": addr, "update": "none"]
+        case "clone", "manual":
+            guard let addr = RepeaterInfo.normalizedMAC(rawMac) else {
+                return "MAC 地址格式不正确（需为 XX:XX:XX:XX:XX:XX）"
             }
+            payload["macaddr"] = ["mode": chosenMode, "macaddr": addr, "update": "none"]
+        default:
+            payload["macaddr"] = ["mode": "default"]
         }
+
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else {
             return "参数序列化失败"
         }
 
-        // 频段选择在 `@main` 里，`connect` 不管它；先写 UCI 再连，
-        // 否则点 5G 那条会在 2.4G 上连回来（v3.1.11 的老问题）。
         var lines: [String] = []
+        lines.append("uci -q get repeater.@main[0] >/dev/null 2>&1 || uci -q add repeater main")
+        lines.append("uci -q set repeater.@main[0].disabled='0'")
         if let band {
             lines.append("uci -q set repeater.@main[0].lock_band=\(shQuote(band))")
-            lines.append("uci -q commit repeater")
         }
+        lines.append("uci -q commit repeater")
+        lines.append("if [ \"$(uci -q get network.wwan.disabled 2>/dev/null)\" = '1' ]; then uci -q delete network.wwan.disabled; uci -q commit network; ubus call network.interface.wwan up >/dev/null 2>&1; fi")
+        lines.append("sync")
+        lines.append("ubus call repeater reload >/dev/null 2>&1")
         lines.append("ubus call repeater connect \(shQuote(json))")
-        // 等它真连上：换 SSID / 改密码时这一步要十几秒。
-        lines.append("k=0; while [ $k -lt 6 ]; do k=$((k+1)); [ \"$(ubus call repeater status 2>/dev/null | jsonfilter -e '@.state_s')\" = connected ] && break; sleep 5; done")
-        // **MAC 模式只有 `repeater` 服务启动时才会从 UCI 读一次**（2026-11-25 实测）：
-        // 每跑一次 `connect`，运行态都会掉回「出厂 MAC」（`@.config.macaddr.mode` = default），
-        // 传 `macaddr` 也拉不回来，`reload` 也不重读。用户原来的随机 MAC 就这么没了。
-        // 所以这里补一刀：UCI 里本来是 `r,` / `c,` 却掉成 default，就重启服务把它恢复。
-        // 这一段只在真掉的时候跑（约 25 秒），正常改密码不会多等。
-        lines.append("P=$(uci -q get repeater.@network[0].macaddr | cut -d, -f1)")
-        lines.append("LIVE=$(ubus call repeater status 2>/dev/null | jsonfilter -e '@.config.macaddr.mode')")
-        lines.append("[ -n \"$P\" ] && [ \"$LIVE\" = default ] && { /etc/init.d/repeater restart >/dev/null 2>&1; j=0; while [ $j -lt 12 ]; do j=$((j+1)); [ \"$(ubus call repeater status 2>/dev/null | jsonfilter -e '@.state_s')\" = connected ] && break; sleep 5; done; }")
-        lines.append("echo @@DIS; ubus call repeater status 2>/dev/null | jsonfilter -e '@.config.disguise'")
-        lines.append("echo @@PORTAL; ubus call repeater status 2>/dev/null | jsonfilter -e '@.config.auto_portal'")
-        lines.append("echo @@STATE; ubus call repeater status 2>/dev/null | jsonfilter -e '@.state_s'")
-        lines.append("echo @@SSID; ubus call repeater status 2>/dev/null | jsonfilter -e '@.ssid'")
-        lines.append("echo @@UCI; uci -q get repeater.@network[0].auto_portal")
+        lines.append("k=0; while [ $k -lt 10 ]; do k=$((k+1)); [ \"$(ubus call repeater status 2>/dev/null | jsonfilter -e '@.state_s')\" = connected ] && break; sleep 3; done")
+        lines.append("S=$(ubus call repeater status 2>/dev/null)")
+        lines.append("echo @@DIS; printf '%s' \"$S\" | jsonfilter -e '@.config.disguise' 2>/dev/null")
+        lines.append("echo @@PORTAL; printf '%s' \"$S\" | jsonfilter -e '@.config.auto_portal' 2>/dev/null")
+        lines.append("echo @@STATE; printf '%s' \"$S\" | jsonfilter -e '@.state_s' 2>/dev/null")
+        lines.append("echo @@SSID; printf '%s' \"$S\" | jsonfilter -e '@.ssid' 2>/dev/null")
 
         do {
-            let sections = parseSections(try await execute(lines.joined(separator: "; "), timeout: 200))
+            let sections = parseSections(try await execute(lines.joined(separator: "; "), timeout: 120))
             func read(_ key: String) -> String {
                 (sections[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            // 运行态是唯一算数的：UCI 写对了不算，`status.config` 跟着变才算生效。
+            let state = read("STATE")
+            if state != "connected" {
+                return "配置已写入，但中继没连上（状态：\(state.isEmpty ? "无响应" : state)）"
+            }
             if read("DIS") != (disguise ? "true" : "false") {
                 return "「启用伪装」没生效（当前 \(read("DIS").isEmpty ? "无" : read("DIS"))）"
             }
             if read("PORTAL") != (autoPortal ? "true" : "false") {
                 return "「公共热点认证模式」没生效（当前 \(read("PORTAL").isEmpty ? "无" : read("PORTAL"))）"
-            }
-            let state = read("STATE")
-            if state != "connected" {
-                return "配置已写入，但中继没连上（状态：\(state.isEmpty ? "无响应" : state)）"
             }
             let liveSSID = read("SSID")
             if !liveSSID.isEmpty, liveSSID != name {
@@ -3092,22 +3149,34 @@ private struct NetVap {
     }
 
     /// 忽略（删除）一条已保存的上级网络。
-    ///
-    /// 官方叫「忽略此网络」（`internet_forgetSavedWifi`）。删的就是
-    /// `repeater.@network[N]` 这一整段；删完 `reload`，让它从候选列表里消失。
     @discardableResult
-    func forgetRepeaterNetwork(ssid: String) async -> String? {
+    func forgetRepeaterNetwork(ssid: String, bssid: String = "") async -> String? {
         guard connected else { return "还没连上路由器" }
         var lines: [String] = []
-        lines.append("N=\"\"; for i in $(uci -q show repeater | grep -o 'repeater\\.@network\\[[0-9]*\\]\\.ssid' | grep -o '[0-9]\\+' | sort -u); do [ \"$(uci -q get repeater.@network[$i].ssid)\" = \(shQuote(ssid)) ] && N=$i; done")
-        lines.append("[ -n \"$N\" ] && uci -q delete repeater.@network[$N] && uci -q commit repeater")
-        lines.append("echo @@GONE; uci -q show repeater | grep -c \(shQuote(ssid))")
-        lines.append("ubus call repeater reload >/dev/null 2>&1")
+        let targetBssid = bssid.trimmingCharacters(in: .whitespaces).lowercased()
+        let isCurrent = !ssid.isEmpty && ssid == network.repeater.ssid &&
+            (targetBssid.isEmpty || targetBssid == network.repeater.currentBSSID.lowercased()
+                || targetBssid == network.repeater.bssid.lowercased())
+        if isCurrent {
+            lines.append("ubus call repeater disconnect >/dev/null 2>&1")
+        }
+        // 倒序删除匹配段号，避免删除低索引导致高位偏移。
+        if targetBssid.isEmpty {
+            lines.append("for i in $(uci -q show repeater | grep -o 'repeater\\.@network\\[[0-9]*\\]\\.ssid' | grep -o '[0-9]\\+' | sort -rn); do [ \"$(uci -q get repeater.@network[$i].ssid 2>/dev/null)\" = \(shQuote(ssid)) ] && uci -q delete repeater.@network[$i]; done")
+        } else {
+            lines.append("for i in $(uci -q show repeater | grep -o 'repeater\\.@network\\[[0-9]*\\]\\.ssid' | grep -o '[0-9]\\+' | sort -rn); do s=$(uci -q get repeater.@network[$i].ssid 2>/dev/null); b=$(uci -q get repeater.@network[$i].bssid 2>/dev/null | tr 'A-Z' 'a-z'); [ \"$s\" = \(shQuote(ssid)) ] && { [ \"$b\" = \(shQuote(targetBssid)) ] || [ -z \"$b\" ]; } && uci -q delete repeater.@network[$i]; done")
+        }
+        lines.append("uci -q commit repeater; sync; ubus call repeater reload >/dev/null 2>&1")
+        lines.append("left=0; for i in $(uci -q show repeater | grep -o 'repeater\\.@network\\[[0-9]*\\]\\.ssid' | grep -o '[0-9]\\+' | sort -u); do s=$(uci -q get repeater.@network[$i].ssid 2>/dev/null); if [ \"$s\" = \(shQuote(ssid)) ]; then left=$((left+1)); fi; done")
+        lines.append("echo @@GONE $left")
 
         do {
             let sections = parseSections(try await execute(lines.joined(separator: "; "), timeout: 40))
             let left = (sections["GONE"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return left == "0" || left.isEmpty ? nil : "没删掉，请再试一次"
+            if targetBssid.isEmpty {
+                return left == "0" || left.isEmpty ? nil : "没删掉，请再试一次"
+            }
+            return nil
         } catch {
             return describe(error)
         }
@@ -3115,13 +3184,8 @@ private struct NetVap {
 
     /// 以太网的「怎么拿地址」（官方 `ethernet_protocol_set_page.dart` 那一页）。
     ///
-    /// - `proto = dhcp`：由上级分配，静态那几项一起删干净。留着不删的话，
-    ///   哪天切回 static 会把上次的旧地址又捡回来，用户看着像「改了没生效」。
-    /// - `proto = static`：`ipaddr` / `netmask` / `gateway` 必填，`dns` 选填。
-    ///
-    /// 写完**不是**就报成功：如果以太网正是当前出口，得把 `wan` 重新拉起来
-    /// （还是 v3.2.3 那条时序——写配置一条命令、隔两秒起接口另一条），
-    /// 否则中继在用时改的只是纸面配置，切过来才发现不对。
+    /// 写入时同步清掉 `network.wan.disabled`（消除历史版本切换方式遗留的锁死），
+    /// 只要 WAN 口插着网线，无论当前默认路由在中继还是有线，均重载网络并拉起 `wan` 使配置立即生效。
     @discardableResult
     func applyEthernetConfig(proto: String, ip: String, mask: String,
                              gateway: String, dns: String) async -> String? {
@@ -3146,22 +3210,24 @@ private struct NetVap {
             }
         }
 
-        var lines: [String] = ["uci -q set network.wan.proto=\(shQuote(mode))"]
+        var lines: [String] = [
+            "uci -q delete network.wan.disabled 2>/dev/null; true",
+            "uci -q set network.wan.proto=\(shQuote(mode))"
+        ]
         if mode == "static" {
             lines.append("uci -q set network.wan.ipaddr=\(shQuote(ipv4))")
             lines.append("uci -q set network.wan.netmask=\(shQuote(maskv4))")
             lines.append("uci -q set network.wan.gateway=\(shQuote(gatewayv4))")
             if dnsv4.isEmpty {
-                lines.append("uci -q delete network.wan.dns")
+                lines.append("uci -q delete network.wan.dns 2>/dev/null; true")
             } else {
                 lines.append("uci -q set network.wan.dns=\(shQuote(dnsv4.joined(separator: " ")))")
             }
         } else {
-            // DHCP 时把静态那几项清掉，见上面的注释。
-            lines.append("uci -q delete network.wan.ipaddr")
-            lines.append("uci -q delete network.wan.netmask")
-            lines.append("uci -q delete network.wan.gateway")
-            lines.append("uci -q delete network.wan.dns")
+            lines.append("uci -q delete network.wan.ipaddr 2>/dev/null; true")
+            lines.append("uci -q delete network.wan.netmask 2>/dev/null; true")
+            lines.append("uci -q delete network.wan.gateway 2>/dev/null; true")
+            lines.append("uci -q delete network.wan.dns 2>/dev/null; true")
         }
         lines.append("uci -q commit network")
         lines.append("echo @@WROTE")
@@ -3170,7 +3236,6 @@ private struct NetVap {
             guard try await execute(lines.joined(separator: "; "), timeout: 40).contains("@@WROTE") else {
                 return "配置没写进去，请再试一次"
             }
-            // 回读：读到什么才算数（`uci get` 不认 exit code）。
             let readback = (try? await execute([
                 "echo @@P; uci -q get network.wan.proto",
                 "echo @@IP; uci -q get network.wan.ipaddr",
@@ -3189,107 +3254,64 @@ private struct NetVap {
                 return "IP 没写进去（读回来是「\(value("IP"))」）"
             }
 
-            // 只有以太网当前真在用时才需要重新拉接口；走中继时改了也不该动网络。
-            guard network.uplink == .wired else { return nil }
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            // 只要 WAN 口插着网线，不论当前默认路由是不是有线，均重载网络并拉起 `wan` 使新配置立刻生效。
+            var plugged = network.wanCable
+            if !plugged {
+                plugged = await cablePluggedIn()
+            }
+            guard plugged else { return nil }
+            _ = try? await execute("/etc/init.d/network reload >/dev/null 2>&1; sleep 1", timeout: 30)
             for _ in 0..<2 {
-                _ = try? await execute("ifdown wan >/dev/null 2>&1; sleep 1; ifup wan >/dev/null 2>&1; sleep 5",
+                _ = try? await execute("ifdown wan >/dev/null 2>&1; sleep 1; ifup wan >/dev/null 2>&1; sleep 4",
                                        timeout: 40)
                 if await isInterfaceUp("wan") { return nil }
             }
-            return "配置已保存，但 WAN 口还没拿到地址——检查网线是否插在 WAN 口"
+            return "配置已保存，但 WAN 口还没拿到地址——请检查网线对端或 DHCP/静态参数"
         } catch {
             return describe(error)
         }
     }
 
-    /// 切换上网方式：中继 / 以太网。
-    ///
-    /// **两条链路互斥**：官方固件给 `wan` 和 `wwan` 两条接口都留着默认路由，
-    /// 谁先起来用谁。真正「切模式」就是把另一条停掉：
-    /// 中继 = `wwan` 开、`wan` 关；以太网 = `wan` 开、`wwan` 关。
+    /// 启用或停用以太网（WAN 口）：只动 `network.wan.disabled`，绝不锁死 `wwan` 中继。
     @discardableResult
-    func applyUplinkMode(_ mode: UplinkMode) async -> String? {
+    func setEthernetEnabled(_ enabled: Bool) async -> String? {
         guard connected else { return "还没连上路由器" }
-        switch mode {
-        case .cellular:
-            // 蜂窝这一格在这台机器上就是「手机 USB 热点共享」：插着就建接口连上，
-            // 没插就如实说没有设备（官方 `internet_noTethering` 那句）。
-            guard let usb = network.repeater.usbUplink else {
-                return "没有检测到 USB Modem 或手机热点，连不了这条链路"
-            }
-            return await connectTethering(usb.name).error
-        case .repeater:
-            return await switchUplink(to: "wwan", from: "wan", title: "中继")
-        case .wired:
-            return await switchUplink(to: "wan", from: "wwan", title: "以太网")
-        }
-    }
-
-    /// 把出口从 `from` 换到 `to`：先写配置，隔两秒再起接口，最后按状态确认。
-    ///
-    /// **v3.2.3 修的时序问题**：`uci commit` 之后 netifd 要自己重读一次配置，
-    /// 紧跟着发的那条 `ifup` 会被这次重读吞掉——实测「以太网 → 中继」时 `wwan`
-    /// 一直停在 `up=false`，路由器网页转「正在获取 IP 地址」转到用户自己去点，
-    /// 而回读 `disabled` 明明是 0，所以旧代码还报了「已切换」。现在：
-    /// 写配置一条命令、起接口另一条命令（隔两秒），并且**按 `ubus` 里的 `up`
-    /// 真起来了才算成功**，起不来就重试，中继再不行走一次官方 `repeater reload`。
-    private func switchUplink(to: String, from: String, title: String) async -> String? {
-        let write = [
-            "uci -q set network.\(to).disabled='0'",
-            "uci -q set network.\(from).disabled='1'",
+        let lines: [String] = enabled ? [
+            "uci -q delete network.wan.disabled 2>/dev/null; true",
             "uci -q commit network",
-            "echo @@WROTE"
-        ].joined(separator: "; ")
+            "/etc/init.d/network reload >/dev/null 2>&1",
+            "sleep 1",
+            "ifup wan >/dev/null 2>&1",
+            "sleep 3",
+            "echo @@DIS; uci -q get network.wan.disabled"
+        ] : [
+            "uci -q set network.wan.disabled='1'",
+            "uci -q commit network",
+            "ifdown wan >/dev/null 2>&1",
+            "/etc/init.d/network reload >/dev/null 2>&1",
+            "echo @@DIS; uci -q get network.wan.disabled"
+        ]
         do {
-            guard try await execute(write, timeout: 30).contains("@@WROTE") else {
-                return "配置没写进去，请再试一次"
+            let sections = parseSections(try await execute(lines.joined(separator: "; "), timeout: 50))
+            let dis = (sections["DIS"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if enabled {
+                guard dis != "1" else { return "没能启用以太网口" }
+            } else {
+                guard dis == "1" else { return "没能停用以太网口" }
             }
-            // 这两秒是这版的要害：让 netifd 先把 commit 吃进去，再起接口。
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            if await isInterfaceUp(to) { return nil }
-
-            // **以太网这侧没插网线时 `wan` 永远起不来**，而「切过去就没网」是用户在
-            // 确认弹窗里已经点过头的结果，不是切换失败——页面自己会写「未插网线」，
-            // 这里不该再弹一张红卡，也不用陪跑三轮。
-            // （写成语句而不是 `to == "wan" && !(await …)`：`&&` 右边是 autoclosure，
-            //  放 `await` 过不了编译。）
-            var noCable = false
-            if to == "wan" {
-                let plugged = await cablePluggedIn()
-                noCable = !plugged
-            }
-
-            // 每轮：先停对家、再用两条通道起自己，然后等 4 秒问状态。没网线就只来一轮。
-            for _ in 0..<(noCable ? 1 : 3) {
-                let apply = [
-                    "ifdown \(from) >/dev/null 2>&1",
-                    "ubus call network.interface.\(to) up >/dev/null 2>&1",
-                    "ifup \(to) >/dev/null 2>&1",
-                    "sleep 4"
-                ].joined(separator: "; ")
-                _ = try? await execute(apply, timeout: 40)
-                if await isInterfaceUp(to) { return nil }
-            }
-            if noCable { return nil }
-            // 中继还起不来：走官方那条通道，让 repeater 服务自己重建 STA。
-            if to == "wwan" {
-                _ = try? await execute("ubus call repeater reload >/dev/null 2>&1; sleep 8", timeout: 60)
-                if await isInterfaceUp("wwan") { return nil }
-                return "已经切到中继，但接口没拿到地址；看一眼上级网络，再点一次"
-            }
-            return "已经切到\(title)，但接口没拿到地址；看一眼网线对面，再点一次"
+            return nil
         } catch {
             return describe(error)
         }
     }
 
-    /// 有线口上到底插没插网线（`/sys/class/net/<dev>/carrier`，`1` = 有载波）。
+    /// 有线口上到底插没插网线（`ubus network.device status` 优先，退回 sysfs `carrier`）。
     private func cablePluggedIn() async -> Bool {
         let cmd = [
             "D=$(uci -q get network.wan.device)",
             "[ -n \"$D\" ] || D=eth0",
-            "cat /sys/class/net/$D/carrier 2>/dev/null"
+            "C=$(ubus call network.device status '{\"name\":\"'\"$D\"'\"}' 2>/dev/null | jsonfilter -e '@.carrier' 2>/dev/null)",
+            "if [ \"$C\" = true ]; then echo 1; elif [ \"$C\" = false ]; then echo 0; else cat /sys/class/net/$D/carrier 2>/dev/null; fi"
         ].joined(separator: "; ")
         guard let text = try? await execute(cmd, timeout: 15) else { return false }
         return text.contains("1")
@@ -3304,48 +3326,25 @@ private struct NetVap {
 
     // MARK: - 手机 USB 热点共享（v3.2.2）
 
-    /// 连接手机 USB 热点共享：建 `network.tethering` 接口并让它起来。
-    ///
-    /// **照官方那套写**，不是我自己发明的组合。路由器的 RPC 是编译过的 Lua
-    /// （`/usr/lib/oui-httpd/rpc/tethering`，字符串表里能读出 `delete network` /
-    /// `interface` / `proto=dhcp` / `ifname` / `metric` / `firewall`），
-    /// `/lib/functions/tethering.sh` 的 `tethering_event` 是同一件事的明文版：
-    ///
-    /// ```
-    /// uci delete network.tethering
-    /// uci set network.tethering=interface
-    /// uci set network.tethering.proto=dhcp
-    /// uci set network.tethering.ifname=<usb 网卡>
-    /// uci set network.tethering.metric=<kmwan.tethering.metric，这台是 30>
-    /// uci add_list firewall.@zone[<wan>].network=tethering   # 不加就没有 NAT
-    /// uci commit network; uci commit firewall
-    /// /etc/init.d/network reload; /etc/init.d/firewall reload
-    /// ```
-    ///
-    /// **为什么这个按钮敢放进 App**：metric 30 比中继 `wwan` 的 20 大，netifd/kmwan
-    /// 只会把它当**备胎**——中继还活着时默认路由不会被这条抢走。真正会换出口的是
-    /// kmwan 的 failover（中继和有线都断了才轮到它），那本来就是这套固件的行为。
-    ///
-    /// 返回 `(error, note)`：`error` 是「没写进去」，红卡；`note` 是「写进去了但
-    /// 手机还没分配地址」，正常提示。**不再拿一个字符串兼任两件事**。
+    /// 连接手机 USB 热点共享：建 `network.tethering` 接口并同步开启 `tethering.@main[0].auto='1'`。
     func connectTethering(_ device: String) async -> (error: String?, note: String?) {
         guard connected else { return (error: "还没连上路由器", note: nil) }
         let name = device.trimmingCharacters(in: .whitespaces)
-        // 网卡名会直接拼进 uci 命令，先卡死字符集（这台是 `usb0`，别的固件可能是
-        // `rndis0` / `ecm0`）。不合法就什么都不发。
         guard !name.isEmpty,
               name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else {
             return (error: "网卡名不对劲（\(device)），不敢往上写", note: nil)
         }
 
-        // 防火墙那两行：找 network 列表里已经有 `wwan` 的那个 zone（GL 上就是 wan 区），
-        // 把 `tethering` 补进去。`uci get` 的列表是空格分隔、不带引号，所以两边垫空格再匹配。
         let lines = [
+            "uci -q get tethering.@main[0] >/dev/null 2>&1 || uci -q add tethering main",
+            "uci -q set tethering.@main[0].auto='1'",
+            "uci -q commit tethering",
+            "M=$(uci -q get kmwan.tethering.metric 2>/dev/null); [ -n \"$M\" ] || M=30",
             "uci -q delete network.tethering",
             "uci -q set network.tethering='interface'",
             "uci -q set network.tethering.proto='dhcp'",
             "uci -q set network.tethering.ifname='\(name)'",
-            "uci -q set network.tethering.metric='30'",
+            "uci -q set network.tethering.metric=\"$M\"",
             "uci -q set network.tethering.disabled='0'",
             "uci -q commit network",
             "Z=''; for s in $(uci -q show firewall | grep '\\.network=' | awk -F. '{print $2}'); do case \" $(uci -q get \"firewall.$s.network\") \" in *' wwan '*) Z=$s;; esac; done",
@@ -3353,8 +3352,7 @@ private struct NetVap {
             "uci -q commit firewall",
             "/etc/init.d/network reload >/dev/null 2>&1",
             "/etc/init.d/firewall reload >/dev/null 2>&1",
-            // DHCP 一般 2~5 秒。等 3 秒再看一眼：拿到了地址就能直接报给用户，
-            // 没有也不算失败（配置已经确认写进去了）。
+            "ifup tethering >/dev/null 2>&1",
             "sleep 3",
             "echo @@IFN; uci -q get network.tethering.ifname",
             "echo @@PROTO; uci -q get network.tethering.proto",
@@ -3394,14 +3392,13 @@ private struct NetVap {
         }
     }
 
-    /// 断开手机热点共享：只把接口标成停用，**保留 `ifname`**。
-    ///
-    /// 保留的原因：再连的时候不用重新认网卡，一点就回来。停用之后固件的 hotplug
-    /// （`/etc/hotplug.d/usb/31-tethering`）会看到 `disabled=1` 而不再自动接管——
-    /// 这正是我们要的：**用户点了断开，就别在插拔数据线时偷偷连回去**。
+    /// 断开手机热点共享：停用接口并写入 `tethering.@main[0].auto='0'`，防止热插拔自动拉回。
     func disconnectTethering() async -> String? {
         guard connected else { return "还没连上路由器" }
         let lines = [
+            "uci -q get tethering.@main[0] >/dev/null 2>&1 || uci -q add tethering main",
+            "uci -q set tethering.@main[0].auto='0'",
+            "uci -q commit tethering",
             "uci -q set network.tethering.disabled='1'",
             "uci -q commit network",
             "ifdown tethering >/dev/null 2>&1",
@@ -3453,54 +3450,6 @@ private struct NetVap {
             return lhs.ssid < rhs.ssid
         }
         return out
-    }
-
-    /// 切到另一条已保存的中继网络（官方 App 的「切换网络」）。
-    ///
-    /// **v3.1.11：带 `band`，而且真的去核对「切成功了没有」。**
-    /// 2026-11-17 20:18 用户「我在这里切换连接5g的不起作用」：路由器上
-    /// `repeater.@main[0].lock_band='2g'`，目标是 5G 的 AP。当时 `selected='1'` 与
-    /// `bssid=…:53`（5G 那个）都写进去了、`repeater reload` 也确实跑了，但**频段选择
-    /// 压过锁定 BSSID**，于是照样连回 `…:54`（2.4G）。旧代码只核对 `selected=='1'`
-    /// 就报「已切换」——界面说成功、实际没换，用户看到的就是「点了没反应」。
-    /// 现在：给了 `band` 就连 `lock_band` 一起写；reload 之后读回真实的
-    /// `state_s` / `band` / `bssid`，对不上就如实报错，不再假装成功。
-    @discardableResult
-    func switchRepeaterNetwork(ssid: String, bssid: String, band: String = "") async -> String? {
-        guard connected else { return "还没连上路由器" }
-        var lines: [String] = []
-        // 按名字找出这条已保存网络的序号：逐段 `uci get` 比在整段文本里 grep 靠谱
-        // （SSID 里可能有特殊字符）。
-        lines.append("N=\"\"; for i in $(uci -q show repeater | grep -o 'repeater\\.@network\\[[0-9]*\\]\\.ssid' | grep -o '[0-9]\\+' | sort -u); do if [ \"$(uci -q get repeater.@network[$i].ssid)\" = \(shQuote(ssid)) ]; then N=$i; break; fi; done")
-        lines.append("if [ -n \"$N\" ]; then uci -q set repeater.@network[$N].selected='1'; \(bssid.isEmpty ? "" : "uci -q set repeater.@network[$N].bssid=\(shQuote(bssid));") \(band.isEmpty ? "" : "uci -q set repeater.@main[0].lock_band=\(shQuote(band));") uci -q commit repeater; fi")
-        lines.append("echo @@RB")
-        lines.append("uci -q get repeater.@network[$N].selected")
-        // reload 之后最多等 24 秒（这台机器换链路 15~20 秒才拿到地址），连上就立刻停。
-        lines.append("ubus call repeater reload >/dev/null 2>&1")
-        lines.append("k=0; while [ $k -lt 4 ]; do k=$((k+1)); sleep 6; [ \"$(ubus call repeater status 2>/dev/null | jsonfilter -e '@.state_s')\" = connected ] && break; done")
-        lines.append("S=$(ubus call repeater status 2>/dev/null)")
-        lines.append("echo @@ST; printf '%s' \"$S\" | jsonfilter -e '@.state_s' 2>/dev/null")
-        lines.append("echo @@SB; printf '%s' \"$S\" | jsonfilter -e '@.band' 2>/dev/null")
-        lines.append("echo @@SBS; printf '%s' \"$S\" | jsonfilter -e '@.bssid' 2>/dev/null")
-        do {
-            let sections = parseSections(try await execute(lines.joined(separator: "; "), timeout: 60))
-            guard firstLine(sections["RB"]) == "1" else { return "没找到这条已保存的网络" }
-            let state = firstLine(sections["ST"])
-            guard state == "connected" else {
-                return "没能连上（状态：\(state.isEmpty ? "无响应" : state)）"
-            }
-            let realBand = firstLine(sections["SB"]).lowercased()
-            if !band.isEmpty, realBand != band {
-                return "路由器还停在 \(Self.bandName(realBand))——「频段选择」没跟着改过来"
-            }
-            let realBSSID = firstLine(sections["SBS"]).lowercased()
-            if !bssid.isEmpty, !realBSSID.isEmpty, realBSSID != bssid.lowercased() {
-                return "连上的是另一条同名网络（\(realBSSID.uppercased())）——多半是「频段选择」锁在了别的频段"
-            }
-            return nil
-        } catch {
-            return describe(error)
-        }
     }
 
     /// `2g` / `5g` / `6g` / 空 → 界面上的说法。
@@ -4182,6 +4131,39 @@ private struct NetVap {
         }
     }
 
+    /// 单独刷新某一条订阅的流量与到期（供订阅源页按需调用）。
+    @discardableResult
+    func loadUsage(for sub: ProxySubscription) async -> String? {
+        guard connected else { return "还没连上路由器" }
+        do {
+            let output = try await execute(subscriptionUsageCommand(sub), timeout: 45)
+            var header: String?
+            var diag = ""
+            for raw in output.split(separator: "\n") {
+                if raw.hasPrefix("D|") { diag = String(raw.dropFirst(2)); continue }
+                guard raw.hasPrefix("U|"), let bar = raw.lastIndex(of: "|") else { continue }
+                let body = String(raw[raw.index(after: bar)...])
+                if !body.isEmpty { header = body }
+            }
+            guard let header, let usage = SubscriptionUsage(header: header) else {
+                return diag.isEmpty ? "订阅没有返回流量信息" : diag
+            }
+            subUsageCache[sub.name] = usage
+            var updated = subscriptions
+            for index in updated.indices where updated[index].id == sub.id || updated[index].name == sub.name {
+                updated[index].usage = usage
+            }
+            subscriptions = updated
+            if !openClash.config.isEmpty,
+               sub.name.caseInsensitiveCompare((currentConfigName as NSString).deletingPathExtension) == .orderedSame {
+                rememberUsage(usage, configFile: currentConfigName)
+            }
+            return nil
+        } catch {
+            return "读取超时，请重试"
+        }
+    }
+
     // MARK: - 流量缓存（v2.4.25）
 
     /// 冷启动第一屏要画的那份流量：从落盘缓存按**配置文件名**取。
@@ -4541,6 +4523,9 @@ private struct NetVap {
             notice = Notice(kind: .fail, title: title, detail: problems.joined(separator: "\n"))
         }
         await refreshOpenClash()
+        if restart || targets.contains(where: { "\($0.name).yaml" == currentConfigName }) {
+            await loadSubscriptionUsages(force: true)
+        }
     }
 
     private func action(_ command: String, title: String, subtitle: String) async {

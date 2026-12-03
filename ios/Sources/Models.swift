@@ -216,6 +216,14 @@ struct NetworkInfo {
 
     /// 物理 WAN 口插没插线（和「是否在用」无关：中继时它可能空着）。
     var wanCable = false
+    /// `network.wan.disabled == "1"`（接口是否被停用）。
+    var wanDisabled = false
+    /// `network.wwan.disabled == "1"`。
+    var wwanDisabled = false
+    /// `network.interface.wan` 当前是否真的拿到地址/已启动（哪怕默认路由在中继上也能看到）。
+    var wanUp = false
+    var wanLiveIP = ""
+    var wanLiveGateway = ""
 
     // ---- 以太网（WAN 口）的**配置**，不只是状态 ----
     //
@@ -241,7 +249,14 @@ struct NetworkInfo {
         if raw.hasPrefix("2") { return "2.4" }
         if raw.hasPrefix("5") { return "5" }
         if raw.hasPrefix("6") { return "6" }
-        if let channel = Int(upstreamChannel), channel > 0 {
+        let repBand = repeater.band.lowercased()
+        if repBand.hasPrefix("2") { return "2.4" }
+        if repBand.hasPrefix("5") { return "5" }
+        if repBand.hasPrefix("6") { return "6" }
+        if repeater.channel > 0 { return repeater.channel > 14 ? "5" : "2.4" }
+        let chDigits = upstreamChannel.replacingOccurrences(of: "CH", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        if let channel = Int(chDigits), channel > 0 {
             return channel > 14 ? "5" : "2.4"
         }
         return ""
@@ -271,6 +286,40 @@ struct NetworkInfo {
     var dhcpLimit = ""
     var dhcpLease = ""
     var leaseCount = 0
+
+    /// 点分十进制子网掩码（如 `"24"` → `"255.255.255.0"`）。
+    var lanMaskText: String {
+        let raw = lanMask.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty { return "—" }
+        if raw.contains(".") { return raw }
+        guard let prefix = Int(raw), (0...32).contains(prefix) else { return raw }
+        let mask: UInt32 = prefix == 0 ? 0 : (~UInt32(0) << (32 - prefix))
+        return "\((mask >> 24) & 0xFF).\((mask >> 16) & 0xFF).\((mask >> 8) & 0xFF).\(mask & 0xFF)"
+    }
+
+    /// 子网标签（如 `"192.168.8.0/24"`）。
+    var lanSubnetLabel: String {
+        let ip = lanIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ip.isEmpty else { return "—" }
+        let raw = lanMask.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix: Int? = {
+            if let p = Int(raw), (0...32).contains(p) { return p }
+            let octets = raw.split(separator: ".").compactMap { UInt32($0) }
+            guard octets.count == 4, octets.allSatisfy({ $0 <= 255 }) else { return nil }
+            let val = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]
+            return (0...32).first { p in
+                let m: UInt32 = p == 0 ? 0 : (~UInt32(0) << (32 - p))
+                return m == val
+            }
+        }()
+        guard let prefix else { return ip }
+        let octets = ip.split(separator: ".").compactMap { UInt32($0) }
+        guard octets.count == 4, octets.allSatisfy({ $0 <= 255 }) else { return "\(ip)/\(prefix)" }
+        let ipVal = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]
+        let mask: UInt32 = prefix == 0 ? 0 : (~UInt32(0) << (32 - prefix))
+        let net = ipVal & mask
+        return "\((net >> 24) & 0xFF).\((net >> 16) & 0xFF).\((net >> 8) & 0xFF).\(net & 0xFF)/\(prefix)"
+    }
 
     var bands: [WifiBandInfo] = []
     /// 无线四组（v3.0.0）：主 / 访客 / IoT / 多链路。网络页「无线」那几张卡读它。
@@ -500,6 +549,9 @@ struct RepeaterInfo {
 
     var connected: Bool { state == "connected" }
 
+    /// 自动切换已保存网络（`repeater.@main[0].auto != 0`）。
+    var autoSwitch: Bool { switchMode != 0 }
+
     /// 频段选择的几个档：自动 / 2.4G / 5G / 6G。
     var bandChoices: [RepeaterChoice] {
         [RepeaterChoice(label: "自动", value: ""),
@@ -508,11 +560,30 @@ struct RepeaterInfo {
          RepeaterChoice(label: "6G", value: "6g")]
     }
 
-    /// MAC 模式的几档（官方 App：`internet_MACModeRandom` / `Clone` / `Real`）。
+    /// MAC 模式选项（默认出厂 / 随机 / 手动；已有克隆模式时兼容保留显示）。
     var macModeChoices: [RepeaterChoice] {
-        [RepeaterChoice(label: "随机", value: "random"),
-         RepeaterChoice(label: "克隆", value: "clone"),
-         RepeaterChoice(label: "出厂", value: "default")]
+        [RepeaterChoice(label: "出厂", value: "default"),
+         RepeaterChoice(label: "随机", value: "random"),
+         RepeaterChoice(label: "手动", value: "manual")]
+    }
+
+    /// 生成合法的本地管理单播随机 MAC 地址（如 `02:A3:4C:11:22:33`）。
+    static func randomLocalMAC() -> String {
+        var bytes = (0..<6).map { _ in UInt8.random(in: 0...255) }
+        bytes[0] = (bytes[0] & 0xFE) | 0x02
+        return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    /// 校验并规范化标准 6 字节冒号分隔 MAC 地址。
+    static func normalizedMAC(_ raw: String) -> String? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: ":")
+        let parts = cleaned.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 6 else { return nil }
+        for part in parts {
+            guard part.count == 2, UInt8(part, radix: 16) != nil else { return nil }
+        }
+        return parts.map { $0.uppercased() }.joined(separator: ":")
     }
 }
 

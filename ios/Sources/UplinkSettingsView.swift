@@ -1,42 +1,24 @@
 import SwiftUI
 
-/// 上网（二级页）。
+/// 上网（v3.8.0 全面理顺与重做）。
 ///
-/// **入口**：网络页拓扑图最上面那个出口节点。
-///
-/// ## 这一版（v3.3.12）为什么又重做
-///
-/// 用户 2026-11-25 的反馈是两件事：
-/// 1. 「很多时候修改不起作用」——这不是界面问题。固件里 `repeater reload`
-///    只处理 `@main` 那一组（`lock_band` / `smart_reconnect` / `disabled`），
-///    `@network` 里的 `disguise` / `auto_portal` / `key` / `bssid` 必须走
-///    `ubus call repeater connect`。老版把所有项一起 `uci set` 再 `reload`，
-///    于是「启用伪装」「公共热点认证模式」写进去了、运行态没变（见
-///    `AppModel.applyRepeaterOptions` / `applyRepeaterNetwork`）。
-/// 2. 「操作步骤也重新设计」——老版一屏里既有状态、又有 SSID/密码输入框、
-///    又有六个开关，右上角一个「保存」把这些全提交；点扫描结果只是把值填回
-///    上面的表单，用户还得往上滚、再点保存。
-///
-/// 现在按「看 → 换 → 调」三步拆开：
-///
-/// | 位置 | 干什么 |
-/// | --- | --- |
-/// | 状态卡 | 现在走哪条线、通没通、IP / 信号 / 时长 |
-/// | 方式条 | 中继 / 以太网 / 蜂窝，只切换看谁 |
-/// | 当前网络 | 连的是哪个 AP；「重新连接」「忽略此网络」 |
-/// | 其他网络 | 已保存的（点一下就切）+ 扫描到的（点一下输密码就加入） |
-/// | 中继设置 › | 所有参数在这一页（`RepeaterOptionsView`），一次保存分两条通道 |
-///
-/// 数据只走官方通道：配置 `uci show repeater`、状态 `ubus call repeater status`、
-/// 周边 `ubus call repeater surveys`、写入 `ubus call repeater connect` /
-/// `uci + reload`（各自管各自那半边，见 `AppModel` 里那两个方法）。
+/// 严格对齐路由器真实的 `kmwan` 多线架构（以太网 wan / 中继 wwan / 热点共享 tethering 各自独立）：
+/// - 顶部「当前出口」卡一并展示三路状态条，一眼分清主出口、待命与已停用；
+/// - 中继页签：「断开中继」走 `repeater disconnect + disabled=1`，绝不误锁以太网；重连提示可确认直连；
+///   已保存网络支持直接切换或忽略；扫描列表切同名不同频段时同步传入 `bssid` 与 `band`；
+/// - 以太网页签：独立控制 `network.wan.disabled`（解除历史锁死）与以太网口启停，插线状态下配置立刻生效；
+/// - 热点共享页签：已连通但仍走中继时提供一键「断开中继并切用热点」捷径；
+/// - 全部写入均调用 `forceFreshNetworkRefresh()` 丢弃慢档缓存，确保回显真实。
 struct UplinkSettingsView: View {
     @Environment(AppModel.self) private var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
+    @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
+    @Namespace private var modeIndicator
 
-    /// 当前在看哪种上网方式的配置。**只是切换看的面板，不动路由器。**
     @State private var mode: UplinkMode = .repeater
-    /// 第一次进来落在「现在真在用的那种方式」上，之后不再跟着采集跳。
     @State private var seeded = false
+    @State private var refreshing = false
 
     // ---- 周边 Wi-Fi ----
     @State private var surveys: [RepeaterSurvey] = []
@@ -44,29 +26,25 @@ struct UplinkSettingsView: View {
 
     @State private var busy = false
     @State private var errorText: String?
-    /// 切上网方式的确认弹窗
-    @State private var pendingMode: UplinkMode?
-    /// 断开热点共享的确认弹窗（v3.2.2）
+
+    // ---- 确认浮层状态（全部走 SheetOverlay，绝不用系统 alert） ----
+    @State private var pendingDisconnectRepeater = false
+    @State private var pendingReconnectConfirm = false
+    @State private var pendingDisableWan = false
     @State private var pendingTetherOff = false
-    /// 要忽略（删除）的已保存网络
+    @State private var pendingSwitchToTether = false
     @State private var pendingForget: RepeaterSavedNetwork?
-    /// 点了一条没存过的网络：弹这一层输密码
     @State private var pendingJoin: RepeaterSurvey?
     @State private var joinKey = ""
     @State private var joinReveal = false
-    /// 「现在连着、网络也通」时又去点重连／点当前网络：不执行，只把原因摆出来。
-    /// 用户 2026-11-25 明确要求：这种状态下不要触发重连，点重连也不行，弹个提示。
-    @State private var noReconnectReason: String?
 
     private var info: NetworkInfo { model.network }
     private var rep: RepeaterInfo { info.repeater }
 
-    /// 当前**实际在用**的上网方式（默认路由落在哪条线上）。未联网为 nil。
     private var activeMode: UplinkMode? {
         switch info.uplink {
         case .repeater: return .repeater
         case .wired: return .wired
-        // 热点共享归在「蜂窝」那一格里（官方也是手机热点与 Modem 并列在同一页）。
         case .tethering: return .cellular
         case .none: return nil
         }
@@ -86,7 +64,6 @@ struct UplinkSettingsView: View {
             }
             .padding(.horizontal, UI.pagePadding)
             .padding(.top, 12)
-            // 底栏是浮在内容上的玻璃条：不自己留这一截，最后一行会被它盖住。
             .padding(.bottom, 44)
             .background(ScrollBounceTuning())
         }
@@ -97,131 +74,193 @@ struct UplinkSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if busy { ProgressView().controlSize(.small) }
+                if busy || refreshing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        Task { await refreshNow() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .navBarTint()
+                    .accessibilityLabel("刷新上网状态")
+                }
             }
         }
         .onAppear(perform: seed)
-        // 所有确认框都自绘（v3.2.4）。系统的 `confirmationDialog` 在 iOS 26 会被锚到
-        // 页面上方，看着像贴歪的气泡、底下那行按钮还露在外面——`Glass.swift` 里
-        // 那条「任何页面都不用系统 alert / confirmationDialog」没有例外。
-        .overlay {
-            if let target = pendingMode {
-                SheetOverlay(onDismiss: { pendingMode = nil }) {
-                    SheetOverlayCard {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("切换上网方式").font(.headline)
-                            Text(modeHint(target))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        HStack(spacing: 10) {
-                            SheetOverlayButton(title: "取消") { pendingMode = nil }
-                            SheetOverlayButton(title: modeActionTitle(target), tint: .blue) {
-                                Task { await applyMode(target) }
-                            }
+        .overlay { overlays }
+    }
+
+    private func refreshNow() async {
+        guard !refreshing, !busy else { return }
+        refreshing = true
+        await model.forceFreshNetworkRefresh()
+        refreshing = false
+    }
+
+    // MARK: - 浮层确认
+
+    @ViewBuilder
+    private var overlays: some View {
+        if pendingDisconnectRepeater {
+            SheetOverlay(onDismiss: { pendingDisconnectRepeater = false }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("断开并关闭中继").font(.headline)
+                        Text("将断开当前无线中继（\(rep.ssid.isEmpty ? "上级网络" : rep.ssid)）。若插有网线或连着热点共享，路由器会自动切换至其余可用线路。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingDisconnectRepeater = false }
+                        SheetOverlayButton(title: "断开中继", tint: .red) {
+                            Task { await performDisconnectRepeater() }
                         }
                     }
                 }
             }
+        }
 
-            if pendingTetherOff {
-                SheetOverlay(onDismiss: { pendingTetherOff = false }) {
-                    SheetOverlayCard {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("断开热点共享").font(.headline)
-                            Text("断开后手机的网络不再分给路由器；数据线不用拔，随时能再连。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        HStack(spacing: 10) {
-                            SheetOverlayButton(title: "取消") { pendingTetherOff = false }
-                            SheetOverlayButton(title: "断开", tint: .red) {
-                                Task { await disconnectTether() }
-                            }
+        if pendingReconnectConfirm {
+            SheetOverlay(onDismiss: { pendingReconnectConfirm = false }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("重新连接中继").font(.headline)
+                        Text("将向「\(rep.ssid)」重新发起握手，重连期间中继链路会中断约 10–15 秒。是否继续？")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingReconnectConfirm = false }
+                        SheetOverlayButton(title: "立即重连", tint: .blue) {
+                            pendingReconnectConfirm = false
+                            Task { await reconnectNow() }
                         }
                     }
                 }
             }
+        }
 
-            if let victim = pendingForget {
-                SheetOverlay(onDismiss: { pendingForget = nil }) {
-                    SheetOverlayCard {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("忽略此网络").font(.headline)
-                            Text("路由器会忘掉「\(victim.ssid)」的密码，之后要重新输入。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        HStack(spacing: 10) {
-                            SheetOverlayButton(title: "取消") { pendingForget = nil }
-                            SheetOverlayButton(title: "忽略", tint: .red) {
-                                Task { await forget(victim) }
-                            }
+        if pendingDisableWan {
+            SheetOverlay(onDismiss: { pendingDisableWan = false }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("停用以太网口").font(.headline)
+                        Text("将停用 WAN 有线接口（\(info.wanPort?.name ?? "eth0")）。如果有线是当前唯一联网方式，路由器将暂无法访问外网；中继与热点共享不受影响。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingDisableWan = false }
+                        SheetOverlayButton(title: "停用", tint: .red) {
+                            pendingDisableWan = false
+                            Task { await toggleEthernet(enabled: false) }
                         }
                     }
                 }
             }
+        }
 
-            if let target = pendingJoin {
-                SheetOverlay(onDismiss: { pendingJoin = nil }) {
-                    SheetOverlayCard {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("加入「\(target.ssid)」").font(.headline)
-                            HStack(spacing: 8) {
-                                Group {
-                                    if joinReveal {
-                                        TextField("密码", text: $joinKey)
-                                    } else {
-                                        SecureField("密码", text: $joinKey)
-                                    }
+        if pendingTetherOff {
+            SheetOverlay(onDismiss: { pendingTetherOff = false }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("断开热点共享").font(.headline)
+                        Text("断开后手机网络不再共享给路由器，数据线无需拔出，随时可重新连接。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingTetherOff = false }
+                        SheetOverlayButton(title: "断开", tint: .red) {
+                            Task { await disconnectTether() }
+                        }
+                    }
+                }
+            }
+        }
+
+        if pendingSwitchToTether {
+            SheetOverlay(onDismiss: { pendingSwitchToTether = false }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("切走热点共享上网").font(.headline)
+                        Text("中继优先级高于手机热点。确定断开中继，让路由器直接通过热点共享上网吗？")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingSwitchToTether = false }
+                        SheetOverlayButton(title: "切换", tint: .blue) {
+                            pendingSwitchToTether = false
+                            Task { await performDisconnectRepeater() }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let victim = pendingForget {
+            SheetOverlay(onDismiss: { pendingForget = nil }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("忽略此网络").font(.headline)
+                        Text("路由器会删除「\(victim.ssid)」的已保存凭据，之后重新连接需要再次输入密码。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingForget = nil }
+                        SheetOverlayButton(title: "忽略", tint: .red) {
+                            Task { await forget(victim) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let target = pendingJoin {
+            SheetOverlay(onDismiss: { pendingJoin = nil }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("加入「\(target.ssid)」").font(.headline)
+                        HStack(spacing: 8) {
+                            Group {
+                                if joinReveal {
+                                    TextField("密码", text: $joinKey)
+                                } else {
+                                    SecureField("密码", text: $joinKey)
                                 }
-                                .font(.system(size: 15))
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .submitLabel(.join)
-                                .onSubmit { Task { await join(target) } }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .background {
-                                    AdaptiveFill(shape: RoundedRectangle(cornerRadius: 10, style: .continuous),
-                                                 color: Color(.tertiarySystemFill))
-                                }
-                                Button { joinReveal.toggle() } label: {
-                                    Image(systemName: joinReveal ? "eye.slash" : "eye")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
                             }
-                        }
-                        HStack(spacing: 10) {
-                            SheetOverlayButton(title: "取消") { pendingJoin = nil }
-                            SheetOverlayButton(title: "连接", tint: .blue) {
-                                Task { await join(target) }
+                            .font(.system(size: 15))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.join)
+                            .onSubmit { Task { await join(target) } }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background {
+                                AdaptiveFill(shape: RoundedRectangle(cornerRadius: 10, style: .continuous),
+                                             color: Color(.tertiarySystemFill))
                             }
+                            Button { joinReveal.toggle() } label: {
+                                Image(systemName: joinReveal ? "eye.slash" : "eye")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                }
-            }
-
-            // 已经连着、而且真的通：重连一律不执行，把原因说清楚。
-            if let reason = noReconnectReason {
-                SheetOverlay(onDismiss: { noReconnectReason = nil }) {
-                    SheetOverlayCard {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("无需重新连接").font(.headline)
-                            Text(reason)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        HStack(spacing: 10) {
-                            SheetOverlayButton(title: "知道了", tint: .blue) {
-                                noReconnectReason = nil
-                            }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingJoin = nil }
+                        SheetOverlayButton(title: "连接", tint: .blue) {
+                            Task { await join(target) }
                         }
                     }
                 }
@@ -229,9 +268,8 @@ struct UplinkSettingsView: View {
         }
     }
 
-    // MARK: - 状态卡
+    // MARK: - 状态卡与三线总览
 
-    /// 「现在是怎么上网的」，一卡读完：走哪条线、通没通、地址、信号、时长。
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
@@ -280,8 +318,74 @@ struct UplinkSettingsView: View {
                 CardRule()
                 metricRow(("DNS", emptyDash(info.uplinkDNS.prefix(2).joined(separator: "  ")), nil))
             }
+
+            CardRule().padding(.top, info.uplinkOK ? 0 : 12)
+            linesOverviewStrip
+                .padding(.top, 10)
         }
         .cardSurface()
+    }
+
+    /// 底部三线路速览条（以太网 / 中继 / 热点），点按可切到对应详情页签。
+    private var linesOverviewStrip: some View {
+        let wiredState: (String, Color) = {
+            if info.uplink == .wired { return ("主出口", WifiPalette.live) }
+            if info.wanDisabled { return ("已停用", Color(.systemGray3)) }
+            if info.wanUp { return ("待命", NetPalette.wan) }
+            return (info.wanCable ? "未拿地址" : "未插线", Color(.systemGray3))
+        }()
+
+        let repState: (String, Color) = {
+            if info.uplink == .repeater { return ("主出口", WifiPalette.live) }
+            if !rep.enabled { return ("已停用", Color(.systemGray3)) }
+            if rep.connected { return ("待命", NetPalette.wan) }
+            return ("未连接", Color(.systemGray3))
+        }()
+
+        let tetherState: (String, Color) = {
+            if info.uplink == .tethering { return ("主出口", WifiPalette.live) }
+            if tetherOn { return ("待命", NetPalette.wan) }
+            return (rep.usbUplink != nil ? "未连接" : "未插入", Color(.systemGray3))
+        }()
+
+        return HStack(spacing: 8) {
+            lineBadge(title: "以太网", status: wiredState.0, dot: wiredState.1, target: .wired)
+            lineBadge(title: "中继", status: repState.0, dot: repState.1, target: .repeater)
+            lineBadge(title: rep.modemPresent ? "蜂窝" : "热点",
+                      status: tetherState.0, dot: tetherState.1, target: .cellular)
+        }
+    }
+
+    private func lineBadge(title: String, status: String, dot: Color, target: UplinkMode) -> some View {
+        let selected = mode == target
+        let dark = colorScheme == .dark
+        return Button {
+            withAnimation(.easeInOut(duration: 0.16)) { mode = target }
+            errorText = nil
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(dot)
+                        .frame(width: 6, height: 6)
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(selected ? Color.primary : Color.secondary)
+                }
+                Text(status)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(
+                Color.primary.opacity(selected ? (dark ? 0.11 : 0.065) : (dark ? 0.05 : 0.03)),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private var trafficLine: String {
@@ -322,7 +426,7 @@ struct UplinkSettingsView: View {
             parts.append(info.protoLabel)
             return parts.joined(separator: " · ")
         case .none:
-            return ""
+            return "当前没有活跃的外网出口"
         }
     }
 
@@ -345,42 +449,24 @@ struct UplinkSettingsView: View {
         }
     }
 
-    /// 「其他网络」里要列的那些：已保存、但**现在没在用**的。
-    ///
-    /// 2026-11-25：把当前这个 AP 也滤掉。以前只滤 `selected='1'`，而扫描列表里
-    /// 还会出现同一个 SSID，点一下就走了一遍 `connect`——用户的感受就是
-    /// 「点一下已连接的网络，他就重连去了」。
-    ///
-    /// 判「同一个 AP」用的是 BSSID：同一台路由器的 2.4G / 5G 常是同名两条，
-    /// 那种要留着——换频段是合法操作。
     private var otherSaved: [RepeaterSavedNetwork] {
         rep.saved.filter { item in
-            guard !item.ssid.isEmpty, !item.selected else { return false }
+            guard !item.ssid.isEmpty else { return false }
             return !isSameAccessPoint(ssid: item.ssid, bssid: item.bssid)
         }
     }
 
-    /// 这条路现在是不是「已连上、而且互联网是通的」。
-    ///
-    /// 只有两只都成立才算数：`rep.connected` 是无线链路，`info.uplinkOK`
-    /// 是默认路由真在这条线上。`connected` 但没网的时候仍然允许重连——
-    /// 那正是用户需要点一下的时候。
     private var linkIsHealthy: Bool { rep.connected && info.uplinkOK }
 
-    /// 这一条是不是当前正在用的网络。
     private func isCurrentNetwork(_ ssid: String) -> Bool {
         !ssid.isEmpty && ssid == rep.ssid && rep.connected
     }
 
-    /// 这一条是不是**当前正连着的那个 AP**（不是「同一台路由器的另一个频段」）。
-    ///
-    /// BSSID 读不到的时候退回 SSID 比较——宁可多挡一次（弹提示），
-    /// 也别把「点一下已连接的网络就断开重连」放出去。
     private func isSameAccessPoint(ssid: String, bssid: String) -> Bool {
         guard isCurrentNetwork(ssid) else { return false }
         let tuned = rep.currentBSSID.isEmpty ? rep.bssid : rep.currentBSSID
         guard !tuned.isEmpty, !bssid.isEmpty else { return true }
-        return bssid == tuned
+        return bssid.caseInsensitiveCompare(tuned) == .orderedSame
     }
 
     private var signalText: String {
@@ -394,75 +480,67 @@ struct UplinkSettingsView: View {
         return "弱"
     }
 
-    // MARK: - 方式条
-
-    /// 切换确认弹层里那句解释（三种方式各说各的后果）。
-    private func modeHint(_ target: UplinkMode) -> String {
-        switch target {
-        case .repeater:
-            return "中继会重新连接上游网络，断开十几秒。"
-        case .wired:
-            return "有线口没插网线时切过去，路由器就没有网络了。"
-        case .cellular:
-            return "会通过数据线用手机的网络，中继会断开。"
-        }
-    }
-
-    private func modeActionTitle(_ target: UplinkMode) -> String {
-        switch target {
-        case .repeater: return "切到中继"
-        case .wired: return "切到以太网"
-        case .cellular: return "切到热点共享"
-        }
-    }
+    // MARK: - 浮游胶囊方式切换条
 
     private var modeBar: some View {
-        HStack(spacing: 2) {
+        let fillAlpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
+        let dark = colorScheme == .dark
+        let trayColor = dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.055)
+        let activeFill = dark
+            ? NetPalette.wan.opacity(0.25)
+            : Color.white.opacity(max(0.28, fillAlpha))
+
+        return HStack(spacing: 3) {
             ForEach(UplinkMode.allCases) { item in
-                modeSegment(item)
+                let selected = mode == item
+                let title = (item == .cellular && !rep.modemPresent) ? "热点共享" : item.title
+                Button {
+                    if mode != item {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            mode = item
+                        }
+                        errorText = nil
+                    }
+                } label: {
+                    HStack(spacing: 4.5) {
+                        Image(systemName: item == .cellular && !rep.modemPresent ? "personalhotspot" : item.icon)
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(title)
+                            .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        if activeMode == item {
+                            Circle()
+                                .fill(WifiPalette.live)
+                                .frame(width: 5, height: 5)
+                        }
+                    }
+                    .foregroundStyle(selected ? (dark ? NetPalette.wan : Color.primary) : Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background {
+                        if selected {
+                            Capsule()
+                                .fill(activeFill)
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(dark ? NetPalette.wan.opacity(0.32) : Color.black.opacity(0.06),
+                                                      lineWidth: 0.6)
+                                }
+                                .shadow(color: Color.black.opacity(dark ? 0.18 : 0.05), radius: 3, y: 1)
+                                .matchedGeometryEffect(id: "uplinkModePill", in: modeIndicator)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(3)
-        .background {
-            AdaptiveFill(shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                         color: Color(.secondarySystemGroupedBackground))
-        }
-        .overlay {
-            AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                           width: 0.6, strength: 0.45)
-        }
+        .background(trayColor, in: Capsule())
     }
 
-    private func modeSegment(_ item: UplinkMode) -> some View {
-        let selected = mode == item
-        return Button {
-            withAnimation(.easeInOut(duration: 0.16)) { mode = item }
-            errorText = nil
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: item.icon)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(item.title)
-                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                if activeMode == item {
-                    Circle().fill(Color.green).frame(width: 6, height: 6)
-                }
-            }
-            .foregroundStyle(selected ? NetPalette.wan : Color.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? NetPalette.wan.opacity(0.12) : Color.clear)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - 中继
+    // MARK: - 中继面板
 
     @ViewBuilder
     private var repeaterPanel: some View {
@@ -475,12 +553,13 @@ struct UplinkSettingsView: View {
         optionsEntry
     }
 
-    /// 中继没启用时：不摆一堆灰着的参数，只给一颗「开启」。
     private var disabledCard: some View {
-        CardPanel("中继未启用", icon: "wifi.slash") {
-            Text("开启后会去连已保存的上级网络。")
+        CardPanel("中继已停用", icon: "wifi.slash") {
+            Text(rep.ssid.isEmpty ? "开启中继后，可以从下方已保存列表或扫描周边 Wi-Fi 接入上级网络。"
+                                  : "开启后会重新连接上次的上级网络「\(rep.ssid)」。")
                 .font(UI.row())
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 2)
             primaryButton("开启中继", icon: "power") {
                 Task { await enableRepeater() }
@@ -490,12 +569,11 @@ struct UplinkSettingsView: View {
         }
     }
 
-    /// 当前连的这个 AP：结论在上，动作在下。
     private var currentNetworkCard: some View {
         CardPanel("当前网络", icon: "wifi",
-                  trailing: rep.connected ? "已连接" : "未连接") {
+                  trailing: rep.connected ? "已连接" : (rep.ssid.isEmpty ? "未选择" : "未连接")) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(rep.ssid.isEmpty ? "—" : rep.ssid)
+                Text(rep.ssid.isEmpty ? "尚未连接网络" : rep.ssid)
                     .font(UI.title())
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -509,53 +587,105 @@ struct UplinkSettingsView: View {
             }
             .padding(.top, 2)
 
-            CardRule().padding(.top, 10)
-            HStack(alignment: .top, spacing: 12) {
-                MetricCell(label: "频段", value: rep.band.isEmpty ? "—" : bandLabel(rep.band))
-                MetricCell(label: "信道", value: rep.channel > 0 ? "CH \(rep.channel)" : "—")
-            }
-            .padding(.vertical, UI.rowPadding)
-
-            CardRule()
-            MetricCell(label: "BSSID",
-                       value: rep.currentBSSID.isEmpty ? (rep.bssid.isEmpty ? "—" : rep.bssid)
-                                                       : rep.currentBSSID)
+            if rep.connected || !rep.ssid.isEmpty {
+                CardRule().padding(.top, 10)
+                HStack(alignment: .top, spacing: 12) {
+                    MetricCell(label: "频段", value: rep.band.isEmpty ? "—" : bandLabel(rep.band))
+                    MetricCell(label: "信道", value: rep.channel > 0 ? "CH \(rep.channel)" : "—")
+                }
                 .padding(.vertical, UI.rowPadding)
+
+                CardRule()
+                HStack(alignment: .top, spacing: 12) {
+                    MetricCell(label: "BSSID",
+                               value: rep.currentBSSID.isEmpty ? (rep.bssid.isEmpty ? "—" : rep.bssid)
+                                                               : rep.currentBSSID)
+                    MetricCell(label: "MAC 模式", value: macSummaryText)
+                }
+                .padding(.vertical, UI.rowPadding)
+
+                if !rep.ssid.isEmpty {
+                    CardRule()
+                    Button {
+                        if linkIsHealthy {
+                            pendingReconnectConfirm = true
+                        } else {
+                            Task { await reconnectNow() }
+                        }
+                    } label: {
+                        actionRow("重新连接", icon: "arrow.clockwise")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+
+                    CardRule()
+                    Button {
+                        pendingForget = RepeaterSavedNetwork(
+                            ssid: rep.ssid,
+                            bssid: rep.bssid.isEmpty ? rep.currentBSSID : rep.bssid,
+                            key: rep.key,
+                            selected: true
+                        )
+                    } label: {
+                        actionRow("忽略此网络", icon: "trash",
+                                  tint: Color(red: 0.85, green: 0.25, blue: 0.22))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                }
+            }
 
             CardRule()
             Button {
-                Task { await reconnect() }
+                pendingDisconnectRepeater = true
             } label: {
-                actionRow("重新连接", icon: "arrow.clockwise")
+                actionRow("断开并关闭中继", icon: "power",
+                          tint: Color(red: 0.85, green: 0.25, blue: 0.22))
             }
             .buttonStyle(.plain)
             .disabled(busy)
-
-            CardRule()
-            Button {
-                pendingForget = RepeaterSavedNetwork(ssid: rep.ssid, bssid: rep.bssid,
-                                                     key: rep.key, selected: true)
-            } label: {
-                actionRow("忽略此网络", icon: "trash", tint: Color(red: 0.85, green: 0.25, blue: 0.22))
-            }
-            .buttonStyle(.plain)
-            .disabled(busy || rep.ssid.isEmpty)
         }
     }
 
-    /// 已保存的 + 扫到的，合成一张。
+    private var macSummaryText: String {
+        var tags: [String] = []
+        switch rep.macMode {
+        case "random": tags.append("随机")
+        case "clone": tags.append("克隆")
+        case "manual": tags.append("手动")
+        default: tags.append("出厂")
+        }
+        if rep.disguise { tags.append("伪装") }
+        return tags.joined(separator: " · ")
+    }
+
     private var otherNetworksCard: some View {
         CardPanel("其他网络", icon: "dot.radiowaves.left.and.right",
                   trailing: otherSaved.isEmpty ? "" : "\(otherSaved.count) 个已保存") {
             ForEach(Array(otherSaved.enumerated()), id: \.element.id) { index, item in
                 if index > 0 { CardRule() }
-                Button {
-                    Task { await switchTo(item) }
-                } label: {
-                    savedRow(item)
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await switchTo(item) }
+                    } label: {
+                        savedRow(item)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+
+                    Button {
+                        pendingForget = item
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                    .accessibilityLabel("忽略 \(item.ssid)")
                 }
-                .buttonStyle(.plain)
-                .disabled(busy)
             }
             if !otherSaved.isEmpty { CardRule() }
             Button {
@@ -591,7 +721,6 @@ struct UplinkSettingsView: View {
         }
     }
 
-    /// 入口：所有参数在这一页。
     private var optionsEntry: some View {
         NavigationLink {
             RepeaterOptionsView()
@@ -608,6 +737,7 @@ struct UplinkSettingsView: View {
                 Text(optionsSummary)
                     .font(UI.label())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tertiary)
@@ -618,12 +748,14 @@ struct UplinkSettingsView: View {
         .buttonStyle(.plain)
     }
 
-    /// 入口右侧那一句：把这一页里最关键的三个结论摊在外面，不用点进去也知道现状。
     private var optionsSummary: String {
         var parts: [String] = []
-        parts.append(rep.switchMode == 0 ? "不切换" : (rep.switchMode == 2 ? "仅没网切换" : "自动切换"))
+        parts.append(rep.autoSwitch ? "自动切换" : "不自动切")
         parts.append(rep.lockBand.isEmpty ? "频段自动" : bandLabel(rep.lockBand))
         if rep.disguise { parts.append("伪装") }
+        if rep.macMode != "default" {
+            parts.append(rep.macMode == "random" ? "随机 MAC" : (rep.macMode == "manual" ? "手动 MAC" : "克隆 MAC"))
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -645,9 +777,9 @@ struct UplinkSettingsView: View {
                 }
             }
             Spacer(minLength: 8)
-            Text("切换")
+            Text("连接")
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.blue)
             Image(systemName: "chevron.right")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.tertiary)
@@ -674,8 +806,6 @@ struct UplinkSettingsView: View {
             }
             Spacer(minLength: 8)
             if current {
-                // 当前就连着这一个：右边写「已连接」，不再显示信号——
-                // 点它也不会重连（`pick` 里挡），写清楚比让用户猜好。
                 Text("已连接")
                     .font(.system(size: 12.5))
                     .foregroundStyle(NetPalette.wan)
@@ -692,21 +822,11 @@ struct UplinkSettingsView: View {
 
     // MARK: - 以太网面板
 
-    /// 以太网（官方 `internet_ethernet` 那一套）。
-    ///
-    /// 2026-11-25 之前这一卡只有「协商速率 / 协议」两行加一颗切换按钮，
-    /// 用户说「其他几个模式没参考官方改」。官方是**先看状态、再配地址**，
-    /// 配置在单独一页（`ethernet_settings_page.dart`）。现在对齐：
-    ///
-    /// | 本卡 | 官方 |
-    /// | --- | --- |
-    /// | 端口 / 协商速率 | `internet_networkPortManagement` |
-    /// | 地址获取（DHCP / 静态 IP） | `internet_DHCPTip` / `internet_manuallySetStaticIP` |
-    /// | IP / 网关 | 同上 |
-    /// | 「以太网设置 ›」 | `ethernet_protocol_set_page` |
-    @ViewBuilder
     private var wiredPanel: some View {
-        CardPanel("以太网", icon: "cable.connector", trailing: wiredStateLabel) {
+        let shownIP = !info.wanLiveIP.isEmpty ? info.wanLiveIP : (info.uplink == .wired ? info.uplinkIP : "")
+        let shownGW = !info.wanLiveGateway.isEmpty ? info.wanLiveGateway : (info.uplink == .wired ? info.uplinkGateway : "")
+
+        return CardPanel("以太网", icon: "cable.connector", trailing: wiredStateLabel) {
             HStack(alignment: .top, spacing: 12) {
                 MetricCell(label: "端口", value: info.wanPort?.name ?? "—")
                 MetricCell(label: "协商速率", value: info.bestPortLabel)
@@ -716,15 +836,16 @@ struct UplinkSettingsView: View {
             CardRule()
             HStack(alignment: .top, spacing: 12) {
                 MetricCell(label: "地址获取", value: info.wanProtoLabel, valueWeight: .semibold)
-                MetricCell(label: "协议", value: info.uplink == .wired ? info.protoLabel : "—")
+                MetricCell(label: "接口状态",
+                           value: info.wanDisabled ? "已停用" : (info.wanUp ? "已启用并连通" : "已启用"))
             }
             .padding(.vertical, UI.rowPadding)
 
-            if info.uplink == .wired {
+            if !shownIP.isEmpty || !shownGW.isEmpty {
                 CardRule()
                 HStack(alignment: .top, spacing: 12) {
-                    MetricCell(label: "IP 地址", value: emptyDash(info.uplinkIP))
-                    MetricCell(label: "网关", value: emptyDash(info.uplinkGateway))
+                    MetricCell(label: "IP 地址", value: emptyDash(shownIP))
+                    MetricCell(label: "网关", value: emptyDash(shownGW))
                 }
                 .padding(.vertical, UI.rowPadding)
             }
@@ -752,40 +873,41 @@ struct UplinkSettingsView: View {
             }
             .buttonStyle(.plain)
 
-            if info.uplink != .wired {
-                primaryButton("切换到以太网上网", icon: "arrow.right", enabled: info.wanCable) {
-                    pendingMode = .wired
+            CardRule()
+            if info.wanDisabled {
+                primaryButton("启用以太网口", icon: "power") {
+                    Task { await toggleEthernet(enabled: true) }
                 }
                 .padding(.top, 10)
-                .padding(.bottom, 4)
+                .padding(.bottom, 6)
+            } else {
+                Button {
+                    pendingDisableWan = true
+                } label: {
+                    actionRow("停用以太网口", icon: "power",
+                              tint: Color(red: 0.85, green: 0.25, blue: 0.22))
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
             }
+
+            Text("插上网线且启用后，以太网优先级高于中继与热点共享，会自动接管上网。")
+                .font(UI.label())
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
         }
     }
 
-    /// 以太网出口的三档状态（用户 2026-11-15 的截图：WAN 口空着却写「已连接」）。
     private var wiredStateLabel: String {
-        if info.uplink == .wired, !info.uplinkIP.isEmpty { return "已连接" }
+        if info.wanDisabled { return "已停用" }
+        if info.wanUp, !info.wanLiveIP.isEmpty || info.uplink == .wired { return "已连接" }
         return info.wanCable ? "已插网线，未联网" : "未插网线"
     }
 
-    // MARK: - 蜂窝面板
+    // MARK: - 热点共享 / 蜂窝面板
 
-    /// 蜂窝 / 热点共享（官方 `internet_cellular` + `internet_tethering` 两组）。
-    ///
-    /// 这台机器没有 Modem 口，所以页面的主体是「手机 USB 热点共享」这条路。
-    /// 2026-11-25 之前这里有三个问题：
-    /// 1. 没插设备时只写一行「没有检测到 USB Modem 或手机热点」，**不告诉用户怎么弄**；
-    ///    官方写的是「插入智能手机或 USB Modem 即可启动」（`internet_noTethering`）。
-    /// 2. 不显示连的是哪台手机、走哪个网卡、拿了什么地址——官方有
-    ///    `internet_currentClient`（当前客户端）。
-    /// 3. 连接按钮叫「连接热点共享」，看不出是数据线共享还是插卡 Modem。
-    ///
-    /// 现在按「有设备 / 没设备」两种形态分别画，一屏说清。
-    @ViewBuilder
     private var cellularPanel: some View {
-        // 这台机器的「蜂窝」这一格实际只有两条路：手机 USB 热点共享（常用）、
-        // 插 SIM 卡的 USB Modem（没这个硬件）。标题按实际在用的那条写，
-        // 不要把两件事塞进一个叫「蜂窝网络」的框里。
         CardPanel(rep.modemPresent ? "蜂窝网络" : "热点共享",
                   icon: rep.modemPresent ? "antenna.radiowaves.left.and.right" : "personalhotspot",
                   trailing: cellularTrailing) {
@@ -797,7 +919,6 @@ struct UplinkSettingsView: View {
 
             if rep.modemPresent { modemBody }
 
-            // 没有 USB 设备时，这里给一条能点的出路：去官方那套流程的等价动作。
             if rep.usbUplink == nil, !rep.modemPresent {
                 Text("数据线连上手机后，手机上打开「USB 网络共享」，这一页会自动出现这台手机。")
                     .font(UI.label())
@@ -808,7 +929,6 @@ struct UplinkSettingsView: View {
         }
     }
 
-    /// 插着手机（USB 网卡在）：显示是谁、哪个网卡、什么地址，再给连/断。
     @ViewBuilder
     private func tetheredBody(_ usb: UsbUplink) -> some View {
         HStack(spacing: 10) {
@@ -848,6 +968,17 @@ struct UplinkSettingsView: View {
             .padding(.vertical, UI.rowPadding)
         }
 
+        if tetherOn, info.uplink == .repeater {
+            CardRule()
+            Button {
+                pendingSwitchToTether = true
+            } label: {
+                actionRow("断开中继，改用热点共享上网", icon: "arrow.right.circle", tint: .blue)
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+        }
+
         CardRule()
         if tetherOn {
             Button {
@@ -867,7 +998,6 @@ struct UplinkSettingsView: View {
         }
     }
 
-    /// 什么都没插：照官方那句写清楚「插上就能用」，别只报一句「没检测到」。
     private var cellularEmpty: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "personalhotspot")
@@ -887,7 +1017,6 @@ struct UplinkSettingsView: View {
         .padding(.vertical, 12)
     }
 
-    /// 插了 SIM 卡 Modem：这台机器没这个硬件，读不到的一律不编。
     private var modemBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             CardRule()
@@ -927,7 +1056,6 @@ struct UplinkSettingsView: View {
         .padding(.vertical, UI.rowPadding)
     }
 
-    /// 一行普通动作（蓝字图标 + 文字 + 右侧箭头）。
     private func actionRow(_ title: String, icon: String, tint: Color = .primary) -> some View {
         HStack(spacing: 9) {
             Image(systemName: icon)
@@ -941,7 +1069,6 @@ struct UplinkSettingsView: View {
         .contentShape(Rectangle())
     }
 
-    /// 主操作按钮：蓝底白字（`ButtonStyles.swift` 的第④类）。
     private func primaryButton(_ title: String, icon: String,
                                enabled: Bool = true,
                                action: @escaping () -> Void) -> some View {
@@ -1010,12 +1137,11 @@ struct UplinkSettingsView: View {
         }
     }
 
-    // MARK: - 读写
+    // MARK: - 读写动作
 
     private func seed() {
         guard !seeded else { return }
         seeded = true
-        // 第一次进来，默认落在「现在真在用的那种方式」上；之后页签只跟着手走。
         if let active = activeMode { mode = active }
     }
 
@@ -1026,22 +1152,18 @@ struct UplinkSettingsView: View {
         scanning = false
     }
 
-    /// 点扫描到的一条：存过密码就直接连，没存过就弹输入框。
-    ///
-    /// 老版是「把值填进上面的表单，再自己滚上去点保存」——用户 2026-11-17
-    /// 说「点了不起作用」就是这个。现在点一下只有两种结果：连上了，或者弹出密码框。
-    ///
-    /// 2026-11-25：点的是**当前已经连着的那一个**时什么都不做，只弹提示。
     private func pick(_ item: RepeaterSurvey) async {
-        // 点的是当前这个 AP（不是同名另一个频段）才挡；换频段照常执行。
         if isSameAccessPoint(ssid: item.ssid, bssid: item.bssid) {
-            noReconnectReason = linkIsHealthy
-                ? "「\(item.ssid)」就是当前连着的网络，网络也正常。重复连接会先断开再连，中间会断网十几秒，所以这次没有执行。"
-                : "「\(item.ssid)」正在连接中。想重建连接的话，先点「重新连接」。"
+            if linkIsHealthy {
+                pendingReconnectConfirm = true
+            } else {
+                await reconnectNow()
+            }
             return
         }
         if let saved = rep.saved.first(where: { $0.ssid == item.ssid && !$0.key.isEmpty }) {
-            await switchTo(saved, band: item.band)
+            let merged = RepeaterSavedNetwork(ssid: item.ssid, bssid: item.bssid, key: saved.key, selected: false)
+            await switchTo(merged, band: item.band)
             return
         }
         joinKey = ""
@@ -1069,18 +1191,20 @@ struct UplinkSettingsView: View {
             surveys = []
             model.notice = Notice(kind: .ok, title: "已连接",
                                   detail: item.bandLabel.isEmpty ? item.ssid : "\(item.ssid) · \(item.bandLabel)")
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            await model.manualRefresh()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await model.forceFreshNetworkRefresh()
             return
         }
         errorText = problem
     }
 
     private func switchTo(_ item: RepeaterSavedNetwork, band: String? = nil) async {
-        // 切到「当前正连着、网络也通」的那一个 AP = 无意义的重连：不执行。
-        if item.ssid == rep.ssid, linkIsHealthy,
-           isSameAccessPoint(ssid: item.ssid, bssid: item.bssid) {
-            noReconnectReason = "「\(item.ssid)」就是当前连着的网络，网络也正常。重复连接会先断开再连，中间会断网十几秒，所以这次没有执行。"
+        if item.ssid == rep.ssid, isSameAccessPoint(ssid: item.ssid, bssid: item.bssid) {
+            if linkIsHealthy {
+                pendingReconnectConfirm = true
+            } else {
+                await reconnectNow()
+            }
             return
         }
         guard !busy else { return }
@@ -1095,23 +1219,14 @@ struct UplinkSettingsView: View {
         busy = false
         guard let problem else {
             model.notice = Notice(kind: .ok, title: "已切换", detail: item.ssid)
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            await model.manualRefresh()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await model.forceFreshNetworkRefresh()
             return
         }
         errorText = problem
     }
 
-    /// 用当前参数重连一次（不动任何设置）。
-    ///
-    /// 2026-11-25：链路健康时**不执行**。用户原话「已经连接上且互联网是通的
-    /// 就不要触发重新连接了，点重连也不行，直接弹个提示」——重连会先断开，
-    /// 白白断十几秒，对已通的链路纯属伤害。
-    private func reconnect() async {
-        if linkIsHealthy {
-            noReconnectReason = "中继已经连着「\(rep.ssid.isEmpty ? "上级网络" : rep.ssid)」，互联网也是通的。重新连接会先断开再连，中间会断网十几秒。真要重建连接，可以先切到别的网络再切回来。"
-            return
-        }
+    private func reconnectNow() async {
         guard !busy else { return }
         busy = true
         errorText = nil
@@ -1123,8 +1238,8 @@ struct UplinkSettingsView: View {
         busy = false
         guard let problem else {
             model.notice = Notice(kind: .ok, title: "已重新连接", detail: rep.ssid)
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            await model.manualRefresh()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await model.forceFreshNetworkRefresh()
             return
         }
         errorText = problem
@@ -1134,7 +1249,7 @@ struct UplinkSettingsView: View {
         guard !busy else { return }
         busy = true
         errorText = nil
-        if let problem = await model.applyRepeaterOptions(switchMode: rep.switchMode,
+        if let problem = await model.applyRepeaterOptions(autoSwitch: rep.autoSwitch,
                                                           lockBand: rep.lockBand,
                                                           smartReconnect: rep.smartReconnect,
                                                           enabled: true) {
@@ -1142,11 +1257,10 @@ struct UplinkSettingsView: View {
             errorText = problem
             return
         }
-        // 一条已保存的都不认识就先只开开关：让他去下面「其他网络」里挑一个。
         guard !rep.ssid.isEmpty else {
             busy = false
-            model.notice = Notice(kind: .info, title: "中继已开启", detail: "选一个上级网络")
-            await model.manualRefresh()
+            model.notice = Notice(kind: .info, title: "中继已开启", detail: "请从下方选一个上级网络")
+            await model.forceFreshNetworkRefresh()
             return
         }
         let problem = await model.applyRepeaterNetwork(ssid: rep.ssid,
@@ -1157,7 +1271,38 @@ struct UplinkSettingsView: View {
         busy = false
         guard let problem else {
             model.notice = Notice(kind: .ok, title: "中继已开启", detail: rep.ssid)
-            await model.manualRefresh()
+            await model.forceFreshNetworkRefresh()
+            return
+        }
+        errorText = problem
+    }
+
+    private func performDisconnectRepeater() async {
+        pendingDisconnectRepeater = false
+        guard !busy else { return }
+        busy = true
+        errorText = nil
+        let problem = await model.disconnectRepeater()
+        busy = false
+        guard let problem else {
+            model.notice = Notice(kind: .ok, title: "中继已断开并关闭", detail: rep.ssid)
+            await model.forceFreshNetworkRefresh()
+            return
+        }
+        errorText = problem
+    }
+
+    private func toggleEthernet(enabled: Bool) async {
+        guard !busy else { return }
+        busy = true
+        errorText = nil
+        let problem = await model.setEthernetEnabled(enabled)
+        busy = false
+        guard let problem else {
+            model.notice = Notice(kind: .ok,
+                                  title: enabled ? "以太网口已启用" : "以太网口已停用",
+                                  detail: info.wanPort?.name ?? "wan")
+            await model.forceFreshNetworkRefresh()
             return
         }
         errorText = problem
@@ -1168,34 +1313,17 @@ struct UplinkSettingsView: View {
         guard !busy else { return }
         busy = true
         errorText = nil
-        let problem = await model.forgetRepeaterNetwork(ssid: item.ssid)
+        let problem = await model.forgetRepeaterNetwork(ssid: item.ssid, bssid: item.bssid)
         busy = false
         guard let problem else {
             model.notice = Notice(kind: .ok, title: "已忽略", detail: item.ssid)
-            await model.manualRefresh()
+            await model.forceFreshNetworkRefresh()
             return
         }
         errorText = problem
     }
 
-    private func applyMode(_ target: UplinkMode) async {
-        pendingMode = nil
-        guard !busy else { return }
-        busy = true
-        errorText = nil
-        let problem = await model.applyUplinkMode(target)
-        busy = false
-        if let problem {
-            errorText = problem
-            return
-        }
-        mode = target
-        model.notice = Notice(kind: .ok, title: "已切换", detail: target.title)
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
-        await model.manualRefresh()
-    }
-
-    // MARK: - 热点共享（v3.2.2）
+    // MARK: - 热点共享
 
     private func connectTether(_ usb: UsbUplink) async {
         guard !busy else { return }
@@ -1209,12 +1337,10 @@ struct UplinkSettingsView: View {
         }
         model.notice = Notice(kind: .ok, title: "已连接热点共享",
                               detail: outcome.note ?? usb.label)
-        await model.manualRefresh()
-        // 接口连通 ≠ 成为出口：多 WAN 按 metric 排队（中继 20 / 热点共享 30），
-        // 中继还在连的时候出口仍然是中继。不说清楚，用户会以为「切过去了但没网」。
-        if model.network.uplink != .tethering, model.network.uplink != .none {
-            model.notice = Notice(kind: .info, title: "已连通，出口还在\(model.network.uplink.title)",
-                                  detail: "中继还连着，默认路由排在前面。要改走手机，去「中继设置」把「启用中继」关掉。")
+        await model.forceFreshNetworkRefresh()
+        if model.network.uplink == .repeater {
+            model.notice = Notice(kind: .info, title: "已连通，当前出口仍在中继",
+                                  detail: "因为中继优先级更高；点卡片里的「断开中继，改用热点共享上网」即可切走。")
         }
     }
 
@@ -1229,7 +1355,7 @@ struct UplinkSettingsView: View {
             errorText = problem
             return
         }
-        model.notice = Notice(kind: .ok, title: "已断开", detail: "热点共享")
-        await model.manualRefresh()
+        model.notice = Notice(kind: .ok, title: "已断开热点共享", detail: "不会再自动接管")
+        await model.forceFreshNetworkRefresh()
     }
 }

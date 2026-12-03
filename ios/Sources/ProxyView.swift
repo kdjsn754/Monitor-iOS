@@ -7,8 +7,8 @@ import SwiftUI
 struct ProxyView: View {
     @Environment(AppModel.self) private var model: AppModel
     @State private var panelTarget: PanelTarget?
-    @State private var showConfigPicker = false
-    @State private var showAddSubscription = false
+    @State private var showConfigCenter = false
+    @State private var configCenterTab: ProxyConfigTab = .configs
     @State private var isChecking = false
     /// 右上角刷新的进行中标记：只用来把按钮换成转圈、拦住连点，不参与任何数据逻辑。
     @State private var refreshing = false
@@ -135,21 +135,9 @@ struct ProxyView: View {
             .fullScreenCover(item: $panelTarget) { target in
                 PanelView(target: target)
             }
-            // 两个弹窗都改成 push 独立页（v2.1.7）：本页本来就跑在自己的 NavigationStack 里，
-            // 弹窗会把底栏整个盖住，也让「返回」多一层圆角卡片的边界感。
-            // 目的地必须挂在本 NavigationStack 内部这一层，否则点了没反应（交接 7.1）。
-            .navigationDestination(isPresented: $showConfigPicker) {
-                ProxyConfigView(configs: oc.configs, applied: oc.config) { name in
-                    // v2.4.23：切完配置顺手把流量也换成新那条的，不等节流。
-                    // 内部顺序是 switchConfig → refreshOpenClash → 拉流量，
-                    // `oc.config` 不先更新会拉到上一条订阅的头上。
-                    Task { await model.switchConfigAndRefreshUsage(name) }
-                }
-            }
-            .navigationDestination(isPresented: $showAddSubscription) {
-                // 「添加」是独立的一页，不再藏在管理页的右上角：
-                // 两件事（看/改已有的、加新的）从入口就分开。
-                SubscriptionEditView(subscription: nil)
+            // 代理配置统一收口为一个配置中心页，不再分散两个入口互相遮掩。
+            .navigationDestination(isPresented: $showConfigCenter) {
+                ProxyConfigCenterView(initialTab: configCenterTab)
             }
         }
     }
@@ -460,13 +448,9 @@ struct ProxyView: View {
 
     // MARK: - 配置
 
-    /// 以前这一块是「一行标题 + 一个系统的 Menu 胶囊」。Menu 弹的是系统浮层：
-    /// 灰底、系统字体、跟界面的圆角卡片完全不是一套，列表长了还得滚动整个系统面板。
-    /// 现在改成一张可点的配置条 + 自绘的半屏选择器，全部用同一套卡片/胶囊样式。
     private var configCard: some View {
-        SectionCard("代理配置", icon: "doc.text") {
+        SectionCard("代理配置", icon: "doc.text", accessory: { configSummaryBadge }) {
             VStack(alignment: .leading, spacing: 12) {
-                // 上半段：图标 + 三行文字，右侧不再塞按钮，副标题不会再被压。
                 HStack(spacing: 11) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -495,17 +479,10 @@ struct ProxyView: View {
                     Spacer(minLength: 4)
 
                     if !model.ocStateLoaded {
-                        // 配置列表还没读到：转圈，别先写一句「未找到」把人劝走。
                         ProgressView()
                             .controlSize(.mini)
                             .frame(width: 44, height: 44)
-                    } else {
-                        // v2.4.21：这里原本什么都没有，现在放刷新钮——点一次先重读配置
-                        // 与订阅列表，再只拉**当前这一条**订阅的流量（不再遍历全部）。
-                        //
-                        // v2.4.23：转圈**画在同一个蓝圆里**，不再整颗按钮换成 ProgressView。
-                        // 换掉会让这一行忽高忽低（30 圆 ↔ 20 的进度条），看着像页面在跳；
-                        // 而且同一颗按钮原地转，才说得清「刚才那一下点到了」。
+                    } else if model.currentConfigSubscription != nil {
                         Button {
                             Task { await model.refreshCurrentSubscriptionUsage() }
                         } label: {
@@ -522,67 +499,70 @@ struct ProxyView: View {
                                         .foregroundStyle(.blue)
                                 }
                             }
-                            // 视觉还是 30pt，可点区放大到 44pt——原来那颗圆太小，
-                            // 手指点偏一点就当没点，人就会连点。
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("刷新订阅信息")
+                        .accessibilityLabel("刷新订阅流量")
                         .disabled(model.busy || model.subUsageRefreshing || model.subUsageLoading)
                     }
                 }
 
-                // v2.5.2：原来这里是 `ocStateLoaded || configDisplayUsage != nil`，冷启动
-                // 那一拍两个都为假，整块不存在——探针回来才凭空插入，下面按钮被推下去，
-                // 看到的就是「订阅信息隔一会才冒出来」。改成骨架常驻：四态共用同一套三行，
-                // 有数据只是把占位换掉，高度不动。
-                // 唯一的例外是手放 yaml（订阅列表读完却匹配不到订阅），那本来就不该有这块。
                 if !(model.subsLoaded && model.currentConfigSubscription == nil) {
                     configUsageBlock
                 }
 
-                // 下半段：两个动作并排放到文字下面，各占一半宽，尺寸加大。
-                // v2.3.8 起两个统一成「管理」那套浅蓝底 + 蓝字（用户要求），
-                // 主次只靠图标和文字区分，不再一个实色一个浅底。
-                //
-                // v2.5.2：这一行也不再等探针。未加载时先灰着占位——否则流量块刚站稳，
-                // 探针一回来这里又插一行，卡片照样被撑高一次。
-                HStack(spacing: 10) {
-                    cardAction("添加", icon: "plus",
-                               dimmed: model.busy || !model.ocStateLoaded) {
-                        showAddSubscription = true
-                    }
-                    cardAction("管理", icon: "list.bullet",
-                               dimmed: oc.configs.isEmpty || model.busy || !model.ocStateLoaded) {
-                        guard !oc.configs.isEmpty, !model.busy else { return }
-                        showConfigPicker = true
-                    }
-                }
+                configCenterButton
             }
             .padding(11)
             .plainTile(radius: 14)
         }
     }
 
+    @ViewBuilder
+    private var configSummaryBadge: some View {
+        if !model.ocStateLoaded {
+            Text("读取中")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+        } else if oc.configs.isEmpty {
+            Text("未配置")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+        } else {
+            Text("\(oc.configs.count) 份配置")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+    }
+
+    private var configCenterButton: some View {
+        let empty = model.ocStateLoaded && oc.configs.isEmpty
+        let dimmed = model.busy || !model.ocStateLoaded
+        return Button {
+            configCenterTab = empty ? .subscriptions : .configs
+            showConfigCenter = true
+        } label: {
+            HStack(spacing: 6) {
+                Text(empty ? "添加代理订阅" : "管理配置与订阅")
+                    .font(.system(size: 14, weight: .semibold))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 42)
+            .background(Color.blue.opacity(0.13), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .foregroundStyle(.blue)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(dimmed)
+        .opacity(dimmed ? 0.48 : 1)
+    }
+
     /// 当前配置文件所属订阅的流量与到期（v2.4.21）。
-    ///
-    /// 数据来自机场响应头 `subscription-userinfo`，只有「配置文件确实由订阅生成」时才有——
-    /// 手动丢进 `/etc/openclash/config` 的 yaml 没有订阅可问，这一块就不出现。
-    ///
-    /// **四态共用同一套三行骨架**（v2.5.2）：进度条 / 主行 / 剩余行。
-    /// ① 有数据 → 条 + `已用 / 总量（%）` + `剩 N 天`，第三行剩余；
-    /// ② 读取中（或配置列表还没回来）→ 灰条 + 「正在读取流量…」；
-    /// ③ 失败 → 灰条 + 橙色一行说明（机场没给这个头 / 没 curl / 超时）；
-    /// ④ 已读完却没数据 → 灰条 + 淡色一行提示，刷新钮是补救手段。
-    ///
-    /// **为什么非要同高**：冷启动第一帧什么都没有，若这块要么不存在、要么比有数据时矮两行，
-    /// 那么探针和流量一回来卡片就被撑高一次——看到的就是「订阅信息隔一会才冒出来」。
-    /// 现在第一帧就把位置占住，数字到了原地填进去，一行都不动。
     private var configUsageBlock: some View {
-        // 数据来源是 `configDisplayUsage`：真实数据还没到时它会顶一份落盘缓存
-        // （键是配置文件名全名，第一帧就查得到）。所以这里不能再套
-        // `if let sub = currentConfigSubscription`，否则冷启动那两秒缓存没地方显示。
         let usage = model.configDisplayUsage
         return VStack(alignment: .leading, spacing: 5) {
             if let usage {
@@ -609,16 +589,11 @@ struct ProxyView: View {
                             .layoutPriority(1)
                     }
                 } else if model.subUsageLoading || !model.subsLoaded {
-                    // 正在拉、或者订阅列表都还没读回来——两种都是「等」，
-                    // 而且这时候 `subUsageError` 里的东西还不可信（可能刚被上一次
-                    // 「配置不是来自订阅」写脏），所以这一条排在错误之前。
                     Text("正在读取流量…")
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                     Spacer(minLength: 4)
                 } else if let error = model.subUsageError {
-                    // 诊断文案最长也就「订阅没有返回 subscription-userinfo」这一档，
-                    // 一行挤不下就缩一点，不再允许占两行——两行就把骨架撑高了。
                     Text(error)
                         .font(.system(size: 11))
                         .foregroundStyle(.orange)
@@ -635,8 +610,6 @@ struct ProxyView: View {
                 }
             }
 
-            // 剩余行常驻。不限量套餐（`total=0`）本来就没有「剩余」，但位置得留着——
-            // 否则换配置时从「有剩余」切到「无剩余」，卡片又会矮一行。
             Text(usage?.remainingText ?? "剩余 0 B")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
@@ -647,35 +620,8 @@ struct ProxyView: View {
         }
     }
 
-    /// 配置卡下方的并排操作钮：浅蓝底、蓝字、图标 + 文字，各占一半宽。
-    ///
-    /// 抽出来是因为两个必须长得一模一样——尺寸、圆角、内边距只在这里定义一次，
-    /// 以后调高度也不会漏改一边。
-    private func cardAction(_ title: String,
-                            icon: String,
-                            dimmed: Bool,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 11)
-            .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .foregroundStyle(.blue)
-        }
-        .buttonStyle(.plain)
-        .disabled(dimmed)
-        .opacity(dimmed ? 0.48 : 1)
-    }
-
     private var configTitle: String {
         guard model.ocStateLoaded else {
-            // v2.4.25：还没探测到 `oc.config` 时，磁盘上有上次用的文件名就先把它写出来——
-            // 下面已经画着缓存流量了，标题还写「读取中…」看着自相矛盾。
             return model.lastConfigFileName ?? "读取中…"
         }
         guard !oc.config.isEmpty else { return "未选择" }
@@ -684,12 +630,14 @@ struct ProxyView: View {
 
     private var configDetail: String {
         guard model.ocStateLoaded else { return "正在读取配置文件列表" }
-        guard !oc.configs.isEmpty else { return "没有可用配置" }
-        var text = "\(oc.configs.count) 个配置文件"
-        // 订阅也在一起（v2.1.0 并进来的），顺手把条数带上，
-        // 否则外面看不出里面还有东西。
+        guard !oc.configs.isEmpty else { return "没有可用配置，点击下方添加订阅" }
+        if let sub = model.currentConfigSubscription {
+            let updated = sub.updatedAt.map(ProxySubscription.relative) ?? "待下载"
+            return "订阅 \(sub.name) · \(updated)"
+        }
+        var text = "本地配置"
         if !model.subscriptions.isEmpty {
-            text += " · \(model.subscriptions.count) 个订阅"
+            text += " · 共 \(model.subscriptions.count) 个订阅"
         }
         return text
     }
@@ -979,470 +927,763 @@ private struct ProxyPanelCard: View {
     }
 }
 
-private struct ProxyConfigView: View {
-    @State private var configs: [String]
-    private let applied: String
-    private let onApply: (String) -> Void
+// MARK: - 代理配置中心（v3.8.0 重做）
 
-    @Environment(AppModel.self) private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+enum ProxyConfigTab: String, CaseIterable, Identifiable {
+    case configs
+    case subscriptions
 
-    @State private var picked: String
+    var id: String { rawValue }
 
-    init(configs: [String], applied: String, onApply: @escaping (String) -> Void) {
-        _configs = State(initialValue: configs)
-        self.applied = applied
-        self.onApply = onApply
-        let initial = configs.contains(applied) ? applied : (configs.first ?? "")
-        _picked = State(initialValue: initial)
-    }
-
-    var body: some View {
-        Form {
-            noticeSection
-            configSection
-            applySection
-        }
-        // v2.4.6：二级页也吃同一套壁纸 / 透明度。
-        .themedFormBackground()
-        .listSectionSpacing(.compact)
-        .navigationTitle("代理配置")
-        .navigationBarTitleDisplayMode(.inline)
-        // 代理页把整条导航栏藏了，push 进来的页必须自己显式要回来，
-        // 否则会被上层的隐藏状态带下去（交接 7.1）。
-        .toolbar(.visible, for: .navigationBar)
-        // 不藏底栏（v2.1.16）：藏了再显示，返回时那一闪止不住，见 OverviewView 里的注释。
-        .toolbar(.visible, for: .tabBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                // 用 NavigationLink 而不是再挂一个 navigationDestination(isPresented:)：
-                // 同一层挂两个 destination 有「点一个两个都跳」的隐患（交接 7.1）。
-                // 订阅页返回箭头上会写「代理配置」，不需要额外设标题。
-                NavigationLink {
-                    SubscriptionListView()
-                } label: {
-                    Text("订阅")
-                }
-                .navBarTint()
-            }
-        }
-        .task { model.clearNotice() }
-    }
-
-    /// 操作结果条：这条结果属于哪一页，就在哪一页出现。
-    @ViewBuilder
-    private var noticeSection: some View {
-        if let notice = model.notice {
-            Section {
-                NoticeRow(notice: notice)
-                    // 结果条自带底色胶囊，行底让开，否则外面又包一层白方板。
-                    .clearRowBackground()
-            }
+    var title: String {
+        switch self {
+        case .configs: return "配置文件"
+        case .subscriptions: return "订阅源"
         }
     }
-
-    // MARK: - 配置文件
-
-    private var configSection: some View {
-        Section {
-            ForEach(configs, id: \.self) { name in
-                row(name)
-                    // v2.4.10：行底逐行挂，`.themedFormBackground()` 里那句不传递。
-                    .adaptiveRowBackground()
-            }
-        } header: {
-            Text("当前用 \(appliedName)")
-        } footer: {
-            Text("切换会重启内核，正在走的连接会断一下。长按一行可删除。")
-        }
-    }
-
-    // 整宽胶囊放在表单里，形状和「连接并保存」那颗一致；
-    // 没得可应用时是灰底灰字（`GlassProminentButtonStyle(dimmed:)`）。
-    private var applySection: some View {
-        Section {
-            Button {
-                apply()
-            } label: {
-                Text(actionTitle)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-            }
-            .buttonStyle(GlassProminentButtonStyle(dimmed: !canApply))
-            .disabled(!canApply)
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-        }
-    }
-
-    private func row(_ name: String) -> some View {
-        let isApplied = name == liveApplied
-        return HStack(spacing: 10) {
-            Text(name)
-                .font(.system(size: 15))
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            // 「使用中」并到名字右边，所有行都是单行等高。
-            if isApplied {
-                Text("使用中")
-                    .font(.system(size: 10, weight: .semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.green.opacity(0.14), in: Capsule())
-                    .foregroundStyle(.green)
-            }
-
-            Spacer(minLength: 4)
-
-            // 单选：打开任意一行就把别的关掉，关掉自己则忽略（总得有一份被选中）。
-            Toggle("", isOn: Binding {
-                picked == name
-            } set: { on in
-                if on { picked = name }
-            })
-            .labelsHidden()
-            .blueSwitch()
-            .accessibilityLabel("选择 \(name)")
-        }
-        .padding(.vertical, 6)
-        // 长按菜单（v2.1.7）：行内左滑删除和「左右滑翻页」抢同一个横向手势，
-        // 手指落在行上永远被删除吃掉，翻页只能从空白处起手。改成按住一行出菜单。
-        // 配置文件没有编辑页，所以这里给的是「设为使用中」而不是「编辑」。
-        .contextMenu {
-            if !isApplied {
-                Button {
-                    picked = name
-                } label: {
-                    Label("设为使用中", systemImage: "checkmark.circle")
-                }
-            }
-            Button(role: .destructive) {
-                Task { await remove(name) }
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
-    }
-
-    /// 删掉路由器上的这份配置。列表是本页自己的快照，删完得手动摘掉一行，
-    /// 否则要退出这一页再进来才看不到它。
-    private func remove(_ name: String) async {
-        await model.deleteConfigFile(name)
-        // 没删成功（权限、网络）时详情条里是红的，这一行就别动。
-        guard model.notice?.kind == .ok else { return }
-        configs.removeAll { $0 == name }
-        if picked == name { picked = configs.first ?? "" }
-    }
-
-    /// 实时取「现在跑的是哪份」。`applied` 是打开弹窗那一刻的快照，
-    /// 切过或删过之后它就过期了，界面上会出现「使用中」和实际不一致。
-    private var liveApplied: String {
-        let live = model.currentConfigName
-        return live.isEmpty ? applied : live
-    }
-
-    private func apply() {
-        guard !picked.isEmpty else {
-            dismiss()
-            return
-        }
-        onApply(picked)
-        dismiss()
-    }
-
-    private var appliedName: String {
-        liveApplied.isEmpty ? "默认配置" : (liveApplied as NSString).lastPathComponent
-    }
-
-    private var canApply: Bool {
-        !picked.isEmpty && picked != liveApplied
-    }
-
-    private var actionTitle: String {
-        canApply ? "应用「\(picked)」" : "已在使用 \(appliedName)"
-    }
-
 }
 
-/// 订阅列表页（v2.1.8 从「代理配置」的分段里拆出来）。
-///
-/// 入口在代理配置页导航栏右上角的「订阅」，这一页右上再放「添加」进编辑页。
-/// 订阅存在路由器 UCI 的 `config_subscribe` 段里，这里只做读写与触发更新。
-///
-/// 删除仍然只在长按菜单里，没有左滑：左滑和系统边缘返回手势同一侧，
-/// 误触代价比长按高一档；这一页也不是高频删除的地方。
-private struct SubscriptionListView: View {
+private enum SubscriptionEditorTarget: Identifiable, Hashable {
+    case add
+    case edit(ProxySubscription)
+
+    var id: String {
+        switch self {
+        case .add: return "add"
+        case .edit(let sub): return "edit:\(sub.id)"
+        }
+    }
+}
+
+private struct ProxyConfigCenterView: View {
     @Environment(AppModel.self) private var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
-    @State private var editing: ProxySubscription?
-    @State private var pending: UpdateRequest?
+    @State private var tab: ProxyConfigTab
+    @State private var editorTarget: SubscriptionEditorTarget?
+    @State private var pendingSwitchConfig: String?
+    @State private var pendingDeleteConfig: String?
+    @State private var pendingDeleteSub: ProxySubscription?
+    @State private var pendingUpdate: UpdateRequest?
+    @State private var usageBusyID: String?
+    @State private var usageErrorMap: [String: String] = [:]
 
-    /// 待确认的一次更新：里面带着「要不要重启内核」。
     struct UpdateRequest: Identifiable {
         let id = UUID()
         let targets: [ProxySubscription]
     }
 
+    init(initialTab: ProxyConfigTab = .configs) {
+        _tab = State(initialValue: initialTab)
+    }
+
+    private var oc: OpenClashInfo { model.openClash }
+    private var liveApplied: String { model.currentConfigName }
+    private var configs: [String] { oc.configs }
+    private var enabledSubscriptions: [ProxySubscription] {
+        model.subscriptions.filter(\.enabled)
+    }
+
     var body: some View {
-        Form {
-            noticeSection
-            subscriptionSection
-            updateSection
+        ScrollView {
+            VStack(spacing: UI.cardSpacing) {
+                ProxyConfigModeBar(
+                    tab: $tab,
+                    configCount: configs.count,
+                    subCount: model.subscriptions.count
+                )
+
+                if let notice = model.notice {
+                    NoticeRow(notice: notice)
+                        .cardSurface(horizontal: 14, vertical: 11)
+                }
+
+                switch tab {
+                case .configs:
+                    configsPage
+                case .subscriptions:
+                    subscriptionsPage
+                }
+            }
+            .padding(.horizontal, UI.pagePadding)
+            .padding(.top, 12)
+            .padding(.bottom, 44)
+            .background(ScrollBounceTuning())
         }
-        .themedFormBackground()
-        .listSectionSpacing(.compact)
-        .navigationTitle("订阅")
+        .scrollBounceBehavior(.basedOnSize)
+        .themedScrollBackground()
+        .primaryButtons()
+        .navigationTitle("代理配置")
         .navigationBarTitleDisplayMode(.inline)
-        // 上层都设过 .toolbar(.visible)，这里再写一次是不依赖调用顺序；
-        // 底栏同样保持显示（v2.1.16）。
         .toolbar(.visible, for: .navigationBar)
         .toolbar(.visible, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    SubscriptionEditView(subscription: nil)
+                Button {
+                    editorTarget = .add
                 } label: {
-                    Text("添加")
+                    Image(systemName: "plus")
                 }
                 .navBarTint()
+                .accessibilityLabel("添加订阅")
             }
         }
-        .navigationDestination(item: $editing) { sub in
-            SubscriptionEditView(subscription: sub)
+        .navigationDestination(item: $editorTarget) { target in
+            switch target {
+            case .add:
+                SubscriptionEditView(subscription: nil)
+            case .edit(let sub):
+                SubscriptionEditView(subscription: sub)
+            }
         }
         .task {
             model.clearNotice()
+            await model.refreshOpenClash()
             await model.loadSubscriptions(silent: true)
-            // 列表先出来，流量后补：这一步要挨个打机场接口（并发，最多 8 秒）。
             await model.loadSubscriptionUsages()
         }
-        .overlay { confirmLayer }
+        .overlay { confirmOverlays }
     }
 
-    /// 操作结果条：这条结果属于哪一页，就在哪一页出现。
+    // MARK: - 配置文件分页
+
     @ViewBuilder
-    private var noticeSection: some View {
-        if let notice = model.notice {
-            Section {
-                NoticeRow(notice: notice)
-                    // 结果条自带底色胶囊，行底让开，否则外面又包一层白方板。
-                    .clearRowBackground()
+    private var configsPage: some View {
+        currentActiveCard
+        configListCard
+    }
+
+    private var currentActiveCard: some View {
+        let appliedName = liveApplied.isEmpty ? "尚未选择配置" : liveApplied
+        let matchedSub = liveApplied.isEmpty ? nil : matchingSubscription(forConfig: liveApplied)
+        let tone: Color = oc.running ? .green : .orange
+
+        return HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill((liveApplied.isEmpty ? Color.secondary : Color.blue).opacity(0.12))
+                    .frame(width: 42, height: 42)
+                Image(systemName: "doc.text.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(liveApplied.isEmpty ? Color.secondary : Color.blue)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text("当前生效")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    if oc.installed {
+                        HStack(spacing: 4) {
+                            Circle().fill(tone).frame(width: 5.5, height: 5.5)
+                            Text(oc.running ? "运行中" : "已停止")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(tone)
+                        }
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 1.5)
+                        .background(tone.opacity(0.12), in: Capsule())
+                    }
+                }
+                Text(appliedName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(matchedSub.map { "来自订阅「\($0.name)」" }
+                     ?? (liveApplied.isEmpty ? "请从下方列表选一份配置文件" : "本地配置文件"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
+    private var configListCard: some View {
+        CardPanel("全部配置", icon: "doc.on.doc",
+                  trailing: configs.isEmpty ? "" : "\(configs.count) 份") {
+            if configs.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("路由器上还没有可用配置文件")
+                        .font(UI.row(.medium))
+                    Text("可以先添加机场订阅自动下载生成，或者把 .yaml 文件放进 /etc/openclash/config。")
+                        .font(UI.label())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            tab = .subscriptions
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("前往添加订阅")
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.blue)
+                        .padding(.top, 4)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.vertical, 8)
+            } else {
+                ForEach(Array(configs.enumerated()), id: \.element) { index, name in
+                    if index > 0 { CardRule() }
+                    configRow(name)
+                }
             }
         }
     }
 
-    // MARK: - 订阅
+    private func configRow(_ name: String) -> some View {
+        let isApplied = name == liveApplied
+        let sub = matchingSubscription(forConfig: name)
+        let usage = sub.flatMap { model.displayUsage(for: $0) }
+        let busyRow = model.busy || (sub != nil && model.subsBusy == sub?.name)
 
-    private var subscriptionSection: some View {
-        Section {
-            if model.subscriptions.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.subsLoaded ? "还没有订阅" : "正在读取订阅…")
-                        .font(.system(size: 15))
+        return HStack(spacing: 11) {
+            Button {
+                guard !isApplied, !model.busy else { return }
+                pendingSwitchConfig = name
+            } label: {
+                HStack(spacing: 11) {
+                    Image(systemName: isApplied ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(isApplied ? Color.green : Color(.systemGray3))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(name)
+                                .font(UI.row(isApplied ? .semibold : .regular))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if isApplied {
+                                Text("使用中")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
+                            }
+                        }
+
+                        Text(configRowSubtitle(sub: sub, usage: usage))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(busyRow)
+
+            Menu {
+                if !isApplied {
+                    Button {
+                        pendingSwitchConfig = name
+                    } label: {
+                        Label("设为当前配置", systemImage: "checkmark.circle")
+                    }
+                }
+                if let sub {
+                    Button {
+                        triggerUpdate([sub])
+                    } label: {
+                        Label("更新此订阅", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    Button {
+                        editorTarget = .edit(sub)
+                    } label: {
+                        Label("编辑对应订阅", systemImage: "slider.horizontal.3")
+                    }
+                }
+                Divider()
+                Button(role: .destructive) {
+                    pendingDeleteConfig = name
+                } label: {
+                    Label("删除配置文件", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .disabled(busyRow)
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func configRowSubtitle(sub: ProxySubscription?, usage: SubscriptionUsage?) -> String {
+        guard let sub else { return "本地配置文件" }
+        var parts = ["订阅 \(sub.name)"]
+        if let updated = sub.updatedAt {
+            parts.append(ProxySubscription.relative(updated))
+        } else {
+            parts.append("还没下载过")
+        }
+        if let remaining = usage?.remainingText {
+            parts.append(remaining)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func matchingSubscription(forConfig file: String) -> ProxySubscription? {
+        let stem = (file as NSString).deletingPathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let raw = file.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return model.subscriptions.first {
+            let name = $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return name == stem || name == raw
+        }
+    }
+
+    // MARK: - 订阅源分页
+
+    @ViewBuilder
+    private var subscriptionsPage: some View {
+        subscriptionsActionBar
+
+        if model.subscriptions.isEmpty {
+            CardPanel("还没有订阅", icon: "tray") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(model.subsLoaded ? "点左上方「添加订阅」，填入机场订阅链接即可自动下载生成配置文件。" : "正在读取路由器上的订阅列表…")
+                        .font(.system(size: 13))
                         .foregroundStyle(.secondary)
-                    if model.subsLoaded {
-                        Text("要新建，点右上角「添加」。")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 6)
+            }
+        } else {
+            ForEach(model.subscriptions) { sub in
+                subscriptionCard(sub)
+            }
+        }
+    }
+
+    private var subscriptionsActionBar: some View {
+        let canUpdateAll = model.subsBusy == nil && !enabledSubscriptions.isEmpty
+        return HStack(spacing: 10) {
+            Button {
+                editorTarget = .add
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("添加订阅")
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                .foregroundStyle(.blue)
+                .frame(maxWidth: .infinity)
+                .frame(height: 42)
+                .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                triggerUpdate(enabledSubscriptions)
+            } label: {
+                HStack(spacing: 6) {
+                    if model.subsBusy != nil {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    Text(model.subsBusy == nil ? "全部更新" : "更新中…")
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                .foregroundStyle(canUpdateAll ? Color.white : Color.secondary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 42)
+                .background(
+                    canUpdateAll ? Color.blue : Color.primary.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canUpdateAll)
+        }
+    }
+
+    private func subscriptionCard(_ sub: ProxySubscription) -> some View {
+        let isActive = "\(sub.name).yaml" == liveApplied
+        let anyBusy = model.subsBusy != nil
+        let downloadingThis = model.subsBusy == sub.name
+        let usage = model.displayUsage(for: sub)
+        let dark = colorScheme == .dark
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(sub.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(sub.detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer(minLength: 6)
+
+                if isActive {
+                    subStatusCapsule("当前使用", color: .green)
+                } else if !sub.enabled {
+                    subStatusCapsule("不参与更新", color: .secondary)
+                } else {
+                    subStatusCapsule("自动更新", color: .blue)
+                }
+            }
+
+            if sub.hasFilters {
+                HStack(spacing: 5) {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 11))
+                    Text(filterSummary(sub))
+                        .font(.system(size: 11))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+            }
+
+            if let usage {
+                VStack(alignment: .leading, spacing: 5) {
+                    UsageBar(usage: usage)
+                    HStack(spacing: 6) {
+                        Text(usage.amountText + (usage.percentText.map { "（\($0)）" } ?? ""))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Spacer(minLength: 4)
+                        if let expire = usage.expireText {
+                            Text(expire)
+                                .font(.system(size: 11))
+                                .foregroundStyle(usage.expireColor)
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                        }
+                    }
+                    if let remaining = usage.remainingText {
+                        Text(remaining)
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 6)
-                .adaptiveRowBackground()
-            } else {
-                ForEach(model.subscriptions) { sub in
-                    subRow(sub)
-                        .adaptiveRowBackground()
-                }
-            }
-        } header: {
-            Text(model.subsLoaded
-                 ? "存在路由器上"
-                 : "订阅")
-        } footer: {
-            Text("点一行编辑，长按可编辑或删除。")
-        }
-    }
-
-    private func subRow(_ sub: ProxySubscription) -> some View {
-        let anyBusy = model.subsBusy != nil
-        // 转圈只转正在下的那一条：全部更新是逐条跑的，四条一起转等于看不出进度。
-        let rowBusy = model.subsBusy == sub.name
-        return HStack(spacing: 10) {
-            // 只有名字这一块能点进编辑：整行做成按钮会跟右边的开关抢点击。
-            Button {
-                editing = sub
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(sub.name)
-                        .font(.system(size: 15))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundStyle(Color(uiColor: .label))
-                    Text(sub.detail)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    usageBlock(for: sub)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            // Form 行里的自定义按钮必须 borderless：改用默认/plain 样式，
-            // 整行都会变成点击区，点开关附近也会跳走（见交接 7.1）。
-            .buttonStyle(.borderless)
-            // 不用 .disabled：那会把名字压淡成灰，看着像「这条坏了」。
-            .allowsHitTesting(!anyBusy)
-
-            if rowBusy {
-                ProgressView()
-                    .controlSize(.mini)
-            } else {
-                Toggle("", isOn: Binding {
-                    sub.enabled
-                } set: { on in
-                    Task { await model.setSubscriptionEnabled(sub, on) }
-                })
-                .labelsHidden()
-                .blueSwitch()
-                .accessibilityLabel("启用 \(sub.name)")
-            }
-        }
-        .padding(.vertical, 4)
-        // 长按菜单：编辑 / 删除。左滑删除已取消（见 configSection 那行的说明）。
-        .contextMenu {
-            Button {
-                editing = sub
-            } label: {
-                Label("编辑", systemImage: "square.and.pencil")
-            }
-            Button(role: .destructive) {
-                Task { await model.deleteSubscription(sub) }
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
-    }
-
-    // MARK: - 流量 / 到期（v2.4.19）
-
-    /// 一行订阅底部的用量块：一条进度 + 一行「已用 / 总量（百分比）」+ 到期。
-    ///
-    /// 三态：
-    /// ① 有数据 → 条 + 文字；
-    /// ② 正在读 → 空条 + 「正在读取流量…」，高度和 ① 一样，读完不跳；
-    /// ③ 读不到 / 机场不给这个头 → 整块不出现，不留一条 0 B 的假条。
-    @ViewBuilder
-    private func usageBlock(for sub: ProxySubscription) -> some View {
-        // v2.4.25：当前正在用的那条，数据还没回来时用落盘缓存顶上——
-        // 冷启动进列表页，不该只有这一行空着（键是配置文件名，命中的必然是它）。
-        if let usage = model.displayUsage(for: sub) {
-            VStack(alignment: .leading, spacing: 5) {
-                UsageBar(usage: usage)
-                    .padding(.top, 3)
+            } else if usageBusyID == sub.id || (model.subUsageLoading && isActive) {
                 HStack(spacing: 6) {
-                    Text(usage.amountText + (usage.percentText.map { "（\($0)）" } ?? ""))
+                    ProgressView().controlSize(.mini)
+                    Text("正在读取订阅流量…")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Spacer(minLength: 4)
-                    if let expire = usage.expireText {
-                        Text(expire)
-                            .font(.system(size: 11))
-                            .foregroundStyle(usage.expireColor)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                    }
                 }
-                // v2.4.24：和配置卡一样补一行剩余流量。
-                if let remaining = usage.remainingText {
-                    Text(remaining)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-            }
-        } else if model.subUsageLoading && sub.id == model.currentConfigSubscription?.id {
-            // 只有当前配置那条在拉：其余订阅没有数据就是没有，别一起转圈。
-            VStack(alignment: .leading, spacing: 5) {
-                Capsule()
-                    .fill(Color(uiColor: .tertiarySystemFill))
-                    .frame(height: 5)
-                    .padding(.top, 3)
-                Text("正在读取流量…")
+            } else if let err = usageErrorMap[sub.id] {
+                Text(err)
                     .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
             }
-        }
-    }
 
-    private var updateSection: some View {
-        Section {
-            Button {
-                startUpdate()
-            } label: {
-                HStack(spacing: 8) {
-                    Spacer()
-                    if model.subsBusy != nil {
-                        ProgressView().controlSize(.mini)
+            CardRule()
+
+            HStack(spacing: 8) {
+                Button {
+                    triggerUpdate([sub])
+                } label: {
+                    HStack(spacing: 5) {
+                        if downloadingThis {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        Text(downloadingThis ? "更新中…" : "立即更新")
+                            .font(.system(size: 13, weight: .semibold))
                     }
-                    Text(model.subsBusy == nil ? "全部更新" : "正在更新…")
-                        .font(.system(size: 15, weight: .semibold))
-                    Spacer()
+                    .foregroundStyle(.blue)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(Color.blue.opacity(dark ? 0.16 : 0.09),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                .padding(.vertical, 4)
+                .buttonStyle(.plain)
+                .disabled(anyBusy)
+
+                Button {
+                    editorTarget = .edit(sub)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("编辑")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(Color.primary.opacity(dark ? 0.09 : 0.05),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(anyBusy)
+
+                Menu {
+                    Button {
+                        Task { await model.setSubscriptionEnabled(sub, !sub.enabled) }
+                    } label: {
+                        Label(sub.enabled ? "设为不参与全部更新" : "设为参与全部更新",
+                              systemImage: sub.enabled ? "pause.circle" : "play.circle")
+                    }
+
+                    Button {
+                        Task { await refreshSingleUsage(sub) }
+                    } label: {
+                        Label("刷新此条流量", systemImage: "chart.bar")
+                    }
+
+                    Divider()
+
+                    Button(role: .destructive) {
+                        pendingDeleteSub = sub
+                    } label: {
+                        Label("删除订阅", systemImage: "trash")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 36)
+                    .background(Color.primary.opacity(dark ? 0.09 : 0.05),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .disabled(anyBusy)
             }
-            .disabled(model.subsBusy != nil || !model.subscriptions.contains(where: \.enabled))
-            .adaptiveRowBackground()
-        } footer: {
-            Text("下载后转成 Clash 配置，名称就是文件名。")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
     }
 
-    private func startUpdate() {
-        let targets = model.subscriptions.filter(\.enabled)
+    private func subStatusCapsule(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 2.5)
+            .background(color.opacity(0.12), in: Capsule())
+    }
+
+    private func filterSummary(_ sub: ProxySubscription) -> String {
+        var parts: [String] = []
+        if !sub.keywords.isEmpty { parts.append("保留 \(sub.keywords.count) 条") }
+        if !sub.excludeKeywords.isEmpty { parts.append("排除 \(sub.excludeKeywords.count) 条") }
+        return "节点筛选：" + parts.joined(separator: " · ")
+    }
+
+    // MARK: - 动作与确认浮层
+
+    private func triggerUpdate(_ targets: [ProxySubscription]) {
         guard !targets.isEmpty, model.subsBusy == nil else { return }
-        let active = model.currentConfigName
-        if !active.isEmpty, targets.contains(where: { "\($0.name).yaml" == active }) {
-            pending = UpdateRequest(targets: targets)
+        if !liveApplied.isEmpty, targets.contains(where: { "\($0.name).yaml" == liveApplied }) {
+            pendingUpdate = UpdateRequest(targets: targets)
         } else {
             Task { await model.updateSubscriptions(targets) }
         }
     }
 
-    /// sheet 里不能用系统 `alert`：锚点会算错，有时干脆不显示（v1.28.21 踩过）。
+    private func refreshSingleUsage(_ sub: ProxySubscription) async {
+        usageBusyID = sub.id
+        usageErrorMap[sub.id] = nil
+        let err = await model.loadUsage(for: sub)
+        usageBusyID = nil
+        if let err {
+            usageErrorMap[sub.id] = err
+        }
+    }
+
     @ViewBuilder
-    private var confirmLayer: some View {
-        if let request = pending {
-            SheetOverlay(onDismiss: { pending = nil }) {
+    private var confirmOverlays: some View {
+        if let target = pendingSwitchConfig {
+            SheetOverlay(onDismiss: { pendingSwitchConfig = nil }) {
                 SheetOverlayCard {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("会重启内核")
-                            .font(.system(size: 17, weight: .semibold))
-                        Text("正在用的配置在这一批里。更新后会重启 OpenClash，正在走的连接会断一下（约 5 秒）。")
-                            .font(.system(size: 12))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("切换配置文件").font(.system(size: 17, weight: .semibold))
+                        Text("将当前代理切换为「\(target)」。切换会重启 OpenClash 内核，网络会短暂中断约 5 秒。")
+                            .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-
                     HStack(spacing: 10) {
-                        SheetOverlayButton(title: "取消") { pending = nil }
+                        SheetOverlayButton(title: "取消") { pendingSwitchConfig = nil }
+                        SheetOverlayButton(title: "立即切换", tint: .blue) {
+                            let picked = target
+                            pendingSwitchConfig = nil
+                            Task { await model.switchConfigAndRefreshUsage(picked) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let target = pendingDeleteConfig {
+            let isActive = target == liveApplied
+            SheetOverlay(onDismiss: { pendingDeleteConfig = nil }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("删除「\(target)」？").font(.system(size: 17, weight: .semibold))
+                        Text(isActive
+                             ? "这是当前正在使用的配置。删除文件并清空配置指针后，请重新选择一份配置文件。"
+                             : "将永久删除路由器上的这份 .yaml 文件；对应的订阅条目不会被删除。")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingDeleteConfig = nil }
+                        SheetOverlayButton(title: "删除", tint: .red) {
+                            let name = target
+                            pendingDeleteConfig = nil
+                            Task { await model.deleteConfigFile(name) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let sub = pendingDeleteSub {
+            SheetOverlay(onDismiss: { pendingDeleteSub = nil }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("删除订阅「\(sub.name)」？").font(.system(size: 17, weight: .semibold))
+                        Text("只删除订阅条目，已下载的 \(sub.name).yaml 配置文件和当前代理运行状态不受影响。")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingDeleteSub = nil }
+                        SheetOverlayButton(title: "删除", tint: .red) {
+                            let target = sub
+                            pendingDeleteSub = nil
+                            Task { await model.deleteSubscription(target) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let req = pendingUpdate {
+            SheetOverlay(onDismiss: { pendingUpdate = nil }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("会重启内核").font(.system(size: 17, weight: .semibold))
+                        Text("正在使用的配置也在这次更新范围内。更新完成后会重启 OpenClash，正在进行的连接会短暂中断约 5 秒。")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { pendingUpdate = nil }
                         SheetOverlayButton(title: "仍然更新", tint: .blue) {
-                            let targets = request.targets
-                            pending = nil
+                            let targets = req.targets
+                            pendingUpdate = nil
                             Task { await model.updateSubscriptions(targets, restart: true) }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// 顶栏胶囊双分段切换条（对齐无线页 `WifiModeBar`）。
+private struct ProxyConfigModeBar: View {
+    @Binding var tab: ProxyConfigTab
+    let configCount: Int
+    let subCount: Int
+
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
+    @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
+    @Namespace private var indicator
+
+    var body: some View {
+        let fillAlpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
+        let dark = colorScheme == .dark
+        let trayColor = dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.055)
+        let activeFill = dark
+            ? Color.blue.opacity(0.26)
+            : Color.white.opacity(max(0.28, fillAlpha))
+
+        HStack(spacing: 3) {
+            ForEach(ProxyConfigTab.allCases) { item in
+                let on = item == tab
+                let count = item == .configs ? configCount : subCount
+                Button {
+                    if tab != item {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            tab = item
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(item.title)
+                            .font(.system(size: 13.5, weight: on ? .semibold : .medium))
+                            .foregroundStyle(on ? Color.primary : Color.secondary)
+                        if count > 0 {
+                            Text("\(count)")
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(on ? Color.blue : Color.secondary)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    (on ? Color.blue : Color.secondary).opacity(0.12),
+                                    in: Capsule()
+                                )
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background {
+                        if on {
+                            Capsule()
+                                .fill(activeFill)
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(dark ? Color.blue.opacity(0.32) : Color.black.opacity(0.06),
+                                                      lineWidth: 0.6)
+                                }
+                                .shadow(color: Color.black.opacity(dark ? 0.18 : 0.05), radius: 3, y: 1)
+                                .matchedGeometryEffect(id: "proxyTabPill", in: indicator)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(trayColor, in: Capsule())
     }
 }
 
@@ -1552,11 +1793,11 @@ private struct SubscriptionEditView: View {
             }
 
             Section {
-                Toggle("启用", isOn: $enabled)
+                Toggle("参与「全部更新」", isOn: $enabled)
                     .blueSwitch()
                     .adaptiveRowBackground()
             } footer: {
-                Text("关掉只是不参与「全部更新」，已下载的配置和当前运行状态都不受影响。"
+                Text("关闭后仅跳过「全部更新」，已下载的配置文件和当前运行状态都不受影响。"
                      + "点右上角「" + (subscription == nil ? "添加" : "保存")
                      + "」后会立刻从路由器下载一次，约 10~30 秒。")
             }

@@ -1,60 +1,71 @@
 import SwiftUI
 
-/// 中继设置（二级页，v3.3.12 新增）。
+/// 中继设置（v3.8.0 重做）。
 ///
-/// ## 为什么单独开一页
-///
-/// 老版把「上级网络」的输入框和「中继设置」的六个开关一起摆在主页面，
-/// 用户 2026-11-25 的截图里，一屏能看到名称、密码、锁定 BSSID、启用中继、
-/// 公共热点认证模式……但**右上角只有一个「保存」**，一次提交要把
-/// 「全局选项」和「网络参数」两套完全不同的东西一起写下去。
-/// 固件里这两套根本是两条通道（见 `AppModel.applyRepeaterOptions` /
-/// `applyRepeaterNetwork`），混着写的结果就是「改了不生效」。
-///
-/// 现在拆开：
-/// - **主页面（上网）** 只回答「现在走哪条线、连的是谁、要不要换」；
-/// - **本页** 管所有参数，一次保存分两条通道各写各的：全局走 uci+reload，
-///   伪装 / 公共热点走 `repeater connect`（写 UCI 也改运行态）。
-///
-/// 分组也照官方来的（`internet_repeaterOption` 那一页的键名）：
-/// 连接策略 → 身份与兼容。MAC 模式这版只读展示（见页面底部说明）。
+/// 两条底层通道严格对齐固件 `gl-repeater` 与 `oui-httpd/rpc/repeater`：
+/// 1. 全局策略（启用、自动切换已保存网络、频段选择、智能重连）→ 写 UCI + `ubus call repeater reload`；
+/// 2. 当前网络选项（启用伪装、公共热点认证模式、MAC 模式：出厂 / 随机 / 手动）→ 走 `ubus call repeater connect`（MAC 使用 JSON 对象负载）；
+/// 保存完调用 `forceFreshNetworkRefresh()` 清掉慢档缓存并刷新，确保开关和状态如实落盘生效。
 struct RepeaterOptionsView: View {
     @Environment(AppModel.self) private var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
     private var rep: RepeaterInfo { model.network.repeater }
 
-    /// 表单已经按采集结果填过一次，之后不再自动回填（刷新会冲掉用户刚改的）。
     @State private var seeded = false
-
     @State private var enabled = true
-    @State private var switchMode = 1
+    @State private var autoSwitch = true
     @State private var lockBand = ""
     @State private var smartReconnect = false
     @State private var disguise = false
     @State private var autoPortal = false
+    @State private var macMode = "default"
+    @State private var macAddress = ""
 
     @State private var busy = false
     @State private var errorText: String?
 
-    /// 和路由器上的值比：有任何一项不同就算「未保存」。
+    private var macChoices: [RepeaterChoice] {
+        var list = rep.macModeChoices
+        if rep.macMode == "clone" || macMode == "clone" {
+            list.append(RepeaterChoice(label: "克隆", value: "clone"))
+        }
+        return list
+    }
+
+    private var macChanged: Bool {
+        if macMode != rep.macMode { return true }
+        if macMode == "random" || macMode == "manual" || macMode == "clone" {
+            let lhs = RepeaterInfo.normalizedMAC(macAddress) ?? macAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rhs = RepeaterInfo.normalizedMAC(rep.macAddress) ?? rep.macAddress
+            return lhs != rhs
+        }
+        return false
+    }
+
     private var dirty: Bool {
         guard seeded else { return false }
-        return enabled != rep.enabled || switchMode != rep.switchMode
-            || lockBand != rep.lockBand || smartReconnect != rep.smartReconnect
-            || disguise != rep.disguise || autoPortal != rep.autoPortal
+        return enabled != rep.enabled
+            || autoSwitch != rep.autoSwitch
+            || lockBand != rep.lockBand
+            || smartReconnect != rep.smartReconnect
+            || disguise != rep.disguise
+            || autoPortal != rep.autoPortal
+            || macChanged
     }
 
     var body: some View {
         ScrollView {
             VStack(spacing: UI.cardSpacing) {
                 policyCard
-                identityCard
-                macCard
+                identityAndMacCard
+
                 if let errorText { errorCard(errorText) }
             }
             .padding(.horizontal, UI.pagePadding)
             .padding(.top, 12)
             .padding(.bottom, 44)
+            .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)
         .themedScrollBackground()
@@ -81,11 +92,7 @@ struct RepeaterOptionsView: View {
         CardPanel("连接策略", icon: "antenna.radiowaves.left.and.right") {
             toggleRow("启用中继", isOn: $enabled)
             CardRule()
-            menuRow("切换模式", selection: $switchMode) {
-                Text("不切换").tag(0)
-                Text("自动切换").tag(1)
-                Text("仅没网自动切换").tag(2)
-            }
+            toggleRow("自动切换已保存网络", isOn: $autoSwitch)
             CardRule()
             menuRow("频段选择", selection: $lockBand) {
                 ForEach(rep.bandChoices) { item in
@@ -97,41 +104,102 @@ struct RepeaterOptionsView: View {
         }
     }
 
-    // MARK: - 身份
+    // MARK: - 身份与 MAC 设置
 
-    private var identityCard: some View {
-        CardPanel("身份与热点", icon: "theatermasks") {
-            toggleRow("启用伪装", isOn: $disguise)
-            CardRule()
-            toggleRow("公共热点认证模式", isOn: $autoPortal)
-        }
-    }
-
-    // MARK: - MAC
-
-    /// MAC 只读展示。官方那套「随机 / 克隆 / 手动 / 出厂 + 自动更新策略」要先弄清
-    /// 固件对 `macaddr` 三种写法的实际格式（`r,` 随机、`c,` 克隆、无前缀出厂），
-    /// 这版先不做可写，免得写错把中继连不上——页面把当前值摆清楚。
-    private var macCard: some View {
-        CardPanel("MAC 地址", icon: "network") {
-            HStack(alignment: .top, spacing: 12) {
-                MetricCell(label: "当前模式", value: macModeLabel, valueWeight: .semibold)
-                MetricCell(label: "地址", value: rep.macAddress.isEmpty ? "—" : rep.macAddress)
+    private var identityAndMacCard: some View {
+        let hasNetwork = !rep.ssid.isEmpty
+        return CardPanel("当前网络选项", icon: "theatermasks",
+                         trailing: hasNetwork ? rep.ssid : "未连接网络") {
+            Group {
+                toggleRow("启用伪装", isOn: $disguise)
+                CardRule()
+                toggleRow("公共热点认证模式", isOn: $autoPortal)
+                CardRule()
+                macSection
             }
-            .padding(.vertical, UI.rowPadding)
+            .disabled(!hasNetwork || busy)
+            .opacity(hasNetwork ? 1 : 0.55)
+
+            if !hasNetwork {
+                Text("当前没有已保存的上级 Wi-Fi，请先返回上一页连接一个网络。")
+                    .font(UI.label())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 6)
+            }
         }
     }
 
-    private var macModeLabel: String {
-        switch rep.macMode {
-        case "random": return "随机"
-        case "clone": return "克隆"
-        case "manual": return "手动"
-        default: return "出厂"
+    private var macSection: some View {
+        let dark = colorScheme == .dark
+        return VStack(alignment: .leading, spacing: 10) {
+            menuRow("MAC 地址模式", selection: $macMode) {
+                ForEach(macChoices) { item in
+                    Text(item.label).tag(item.value)
+                }
+            }
+            .onChange(of: macMode) { _, next in
+                if next == "random" && RepeaterInfo.normalizedMAC(macAddress) == nil {
+                    macAddress = RepeaterInfo.randomLocalMAC()
+                }
+            }
+
+            if macMode == "random" {
+                HStack(spacing: 8) {
+                    Text(macAddress.isEmpty ? "保存时自动生成" : macAddress)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 6)
+                    Button {
+                        macAddress = RepeaterInfo.randomLocalMAC()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("换一个")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.blue.opacity(dark ? 0.16 : 0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.bottom, 6)
+            } else if macMode == "manual" {
+                HStack(spacing: 8) {
+                    Text("自定义 MAC")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                    TextField("02:11:22:33:44:55", text: $macAddress)
+                        .font(.system(size: 13.5, design: .monospaced))
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .multilineTextAlignment(.trailing)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            Color.primary.opacity(dark ? 0.10 : 0.05),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                }
+                .padding(.bottom, 6)
+            } else if macMode == "clone" {
+                Text("当前使用克隆地址：\(macAddress.isEmpty ? "—" : macAddress)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 6)
+            } else {
+                Text("使用路由器出厂硬件 MAC 地址。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 6)
+            }
         }
     }
 
-    // MARK: - 行
+    // MARK: - 行与提示
 
     private func toggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
         Toggle(title, isOn: isOn)
@@ -189,29 +257,50 @@ struct RepeaterOptionsView: View {
         seeded = true
     }
 
-    /// 把表单恢复成路由器上的值。
     private func refill() {
         enabled = rep.enabled
-        switchMode = rep.switchMode
+        autoSwitch = rep.autoSwitch
         lockBand = rep.lockBand
         smartReconnect = rep.smartReconnect
         disguise = rep.disguise
         autoPortal = rep.autoPortal
+        macMode = rep.macMode
+        macAddress = rep.macAddress
     }
 
     private func save() async {
         guard !busy else { return }
-        busy = true
         errorText = nil
 
         let wasEnabled = rep.enabled
-        let optionsChanged = enabled != rep.enabled || switchMode != rep.switchMode
-            || lockBand != rep.lockBand || smartReconnect != rep.smartReconnect
-        let netChanged = disguise != rep.disguise || autoPortal != rep.autoPortal
+        let optionsChanged = enabled != rep.enabled
+            || autoSwitch != rep.autoSwitch
+            || lockBand != rep.lockBand
+            || smartReconnect != rep.smartReconnect
+        let netChanged = disguise != rep.disguise
+            || autoPortal != rep.autoPortal
+            || macChanged
 
-        // 1) 全局选项：uci + reload（固件里 `reload` 只认这一组）。
+        let hasNetwork = !rep.ssid.isEmpty
+        var validatedMac: String? = nil
+        if (netChanged || (enabled && !wasEnabled)), enabled, hasNetwork {
+            switch macMode {
+            case "random":
+                validatedMac = RepeaterInfo.normalizedMAC(macAddress) ?? RepeaterInfo.randomLocalMAC()
+            case "manual", "clone":
+                guard let norm = RepeaterInfo.normalizedMAC(macAddress) else {
+                    errorText = "手动 MAC 地址格式不正确，请填写如 02:11:22:33:44:55 的 6 组十六进制数。"
+                    return
+                }
+                validatedMac = norm
+            default:
+                validatedMac = ""
+            }
+        }
+
+        busy = true
         if optionsChanged {
-            if let problem = await model.applyRepeaterOptions(switchMode: switchMode,
+            if let problem = await model.applyRepeaterOptions(autoSwitch: autoSwitch,
                                                               lockBand: lockBand,
                                                               smartReconnect: smartReconnect,
                                                               enabled: enabled) {
@@ -221,16 +310,15 @@ struct RepeaterOptionsView: View {
             }
         }
 
-        // 2) 网络参数：`repeater connect`。刚从中继关闭切到开启时也要走一次，
-        //    否则 `disabled=0` 写进去了、STA 却没起来（固件自己的开关脚本
-        //    `/etc/gl-switch.d/repeater.sh` 就是这么做的）。
-        let needConnect = netChanged || (enabled && !wasEnabled)
-        if needConnect, enabled {
+        let needConnect = (netChanged || (enabled && !wasEnabled)) && enabled && hasNetwork
+        if needConnect {
             if let problem = await model.applyRepeaterNetwork(ssid: rep.ssid,
                                                               key: rep.key,
                                                               bssid: rep.bssid,
                                                               disguise: disguise,
-                                                              autoPortal: autoPortal) {
+                                                              autoPortal: autoPortal,
+                                                              macMode: macMode,
+                                                              macAddress: validatedMac) {
                 busy = false
                 errorText = problem
                 return
@@ -238,10 +326,8 @@ struct RepeaterOptionsView: View {
         }
 
         busy = false
-        model.notice = Notice(kind: .ok, title: "已保存", detail: rep.ssid)
-        await model.manualRefresh()
-        // 不自动返回：用户要能看到「启用伪装」这类开关真的被写进去了
-        // （这一版之前它们写进去却不生效，正是本页要解决的问题）。
+        model.notice = Notice(kind: .ok, title: "中继设置已保存", detail: rep.ssid)
+        await model.forceFreshNetworkRefresh()
         refill()
     }
 }
