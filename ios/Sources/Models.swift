@@ -234,6 +234,24 @@ struct NetworkInfo {
     /// 以太网怎么拿地址，官方那两档（`internet_DHCPTip` / `internet_manuallySetStaticIP`）。
     var wanProtoLabel: String { wanProto == "static" ? "静态 IP" : "DHCP" }
 
+    /// 当前中继正在占用的频段（`"2.4"` / `"5"` / `"6"`，非中继为空）。
+    var repeaterLockedBand: String {
+        guard uplink == .repeater else { return "" }
+        let raw = repeater.lockBand.lowercased()
+        if raw.hasPrefix("2") { return "2.4" }
+        if raw.hasPrefix("5") { return "5" }
+        if raw.hasPrefix("6") { return "6" }
+        if let channel = Int(upstreamChannel), channel > 0 {
+            return channel > 14 ? "5" : "2.4"
+        }
+        return ""
+    }
+
+    /// 该频段是否因中继占用而锁定信道、频宽与 DFS。
+    func isRepeaterLocked(band: String) -> Bool {
+        !repeaterLockedBand.isEmpty && band == repeaterLockedBand
+    }
+
     /// 静态 IP 的三个必填项齐不齐。缺一个就保存不了——官方也是这三项必填。
     var wanStaticComplete: Bool {
         !wanIP.isEmpty && !wanMask.isEmpty && !wanGateway.isEmpty

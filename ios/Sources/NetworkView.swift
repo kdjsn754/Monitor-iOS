@@ -1242,6 +1242,10 @@ private struct BandEditorSheet: View {
         !band.encryption.isEmpty && band.encryption != "none"
     }
 
+    private var repeaterLocked: Bool {
+        model.network.isRepeaterLocked(band: band.band)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -1308,6 +1312,8 @@ private struct BandEditorSheet: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    .disabled(repeaterLocked)
+                    .opacity(repeaterLocked ? 0.5 : 1)
                     .adaptiveRowBackground()
 
                     Picker("频宽", selection: $width) {
@@ -1316,6 +1322,8 @@ private struct BandEditorSheet: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    .disabled(repeaterLocked)
+                    .opacity(repeaterLocked ? 0.5 : 1)
                     .adaptiveRowBackground()
 
                     Picker("发射功率", selection: $power) {
@@ -1326,6 +1334,13 @@ private struct BandEditorSheet: View {
                     .pickerStyle(.menu)
                     .adaptiveRowBackground()
                     .disabled(!enabled)
+
+                    if repeaterLocked {
+                        Text("中继占用当前频段，信道与频宽已锁定，仅可修改发射功率。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(WifiPalette.amber)
+                            .adaptiveRowBackground()
+                    }
                 }
 
                 if let errorText {
@@ -1387,8 +1402,8 @@ private struct BandEditorSheet: View {
                                            key: key,
                                            hidden: hidden,
                                            enabled: enabled,
-                                           channel: channel,
-                                           width: width,
+                                           channel: repeaterLocked ? nil : channel,
+                                           width: repeaterLocked ? nil : width,
                                            power: power)
         busy = false
         guard let problem else {

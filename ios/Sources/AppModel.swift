@@ -2689,18 +2689,23 @@ private struct NetVap {
                            powerPercent: Int, dfs: Bool) async -> String? {
         guard connected else { return "还没连上路由器" }
         guard !band.radio.isEmpty else { return "读不到这个频段的配置段名，改不了" }
-        guard width.isEmpty || band.widthOptions.contains(width) else { return "这个频段不支持这一档频宽" }
+        let repeaterLocked = network.isRepeaterLocked(band: band.band)
+        if !repeaterLocked {
+            guard width.isEmpty || band.widthOptions.contains(width) else { return "这个频段不支持这一档频宽" }
+        }
 
         let prefix = htmodePrefix(band.htmode)
         let htmode = width.isEmpty ? band.htmode : prefix + width
         let power = min(100, max(5, powerPercent))
-        // 5G 才有 DFS 这一项；2.4G 的 `dfs_enable` 固件里也有但没意义，不动它。
-        let writeDFS = band.band == "5"
+        // 5G 才有 DFS 这一项；中继占用的频段不写信道 / 频宽 / DFS，仅调整发射功率。
+        let writeDFS = !repeaterLocked && band.band == "5"
 
         var lines: [String] = []
-        lines.append("uci -q set wireless.\(band.radio).channel=\(shQuote(channel))")
-        if !htmode.isEmpty {
-            lines.append("uci -q set wireless.\(band.radio).htmode=\(shQuote(htmode))")
+        if !repeaterLocked {
+            lines.append("uci -q set wireless.\(band.radio).channel=\(shQuote(channel))")
+            if !htmode.isEmpty {
+                lines.append("uci -q set wireless.\(band.radio).htmode=\(shQuote(htmode))")
+            }
         }
         lines.append("uci -q set wireless.\(band.radio).txpower=\(shQuote(String(power)))")
         lines.append("uci -q set wireless.\(band.radio).percentag_enable='1'")
@@ -2709,9 +2714,11 @@ private struct NetVap {
         }
         lines.append("uci -q commit wireless")
 
-        lines.append("echo \"@@CH $(uci -q get wireless.\(band.radio).channel)\"")
-        if !htmode.isEmpty {
-            lines.append("echo \"@@HT $(uci -q get wireless.\(band.radio).htmode)\"")
+        if !repeaterLocked {
+            lines.append("echo \"@@CH $(uci -q get wireless.\(band.radio).channel)\"")
+            if !htmode.isEmpty {
+                lines.append("echo \"@@HT $(uci -q get wireless.\(band.radio).htmode)\"")
+            }
         }
         lines.append("echo \"@@TP $(uci -q get wireless.\(band.radio).txpower)\"")
         if writeDFS {
@@ -2728,11 +2735,13 @@ private struct NetVap {
                 guard parts.count == 2, parts[0].hasPrefix("@@") else { continue }
                 got[String(parts[0].dropFirst(2))] = parts[1].trimmingCharacters(in: .whitespaces)
             }
-            if got["CH"] != channel {
-                return "信道没写进去（读回来是「\(got["CH"] ?? "空")」）"
-            }
-            if !htmode.isEmpty, got["HT"] != htmode {
-                return "频宽没写进去（读回来是「\(got["HT"] ?? "空")」）"
+            if !repeaterLocked {
+                if got["CH"] != channel {
+                    return "信道没写进去（读回来是「\(got["CH"] ?? "空")」）"
+                }
+                if !htmode.isEmpty, got["HT"] != htmode {
+                    return "频宽没写进去（读回来是「\(got["HT"] ?? "空")」）"
+                }
             }
             if got["TP"] != String(power) {
                 return "发射功率没写进去（读回来是「\(got["TP"] ?? "空")」）"

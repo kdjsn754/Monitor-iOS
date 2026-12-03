@@ -1311,15 +1311,22 @@ struct WifiRadioEditorSheet: View {
     }
 
     private var tint: Color { WifiPalette.accent }
+    private var repeaterLocked: Bool { model.network.isRepeaterLocked(band: band.band) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: UI.cardSpacing) {
                     previewCard
-                    channelCard
-                    widthCard
+                    if repeaterLocked {
+                        WifiTipBanner(
+                            text: "当前正通过 \(band.bandName) 中继上级网络，信道、频宽与 DFS 已锁定，仅可调整发射功率。",
+                            tint: WifiPalette.amber
+                        )
+                    }
                     powerCard
+                    widthCard
+                    channelCard
                     if band.band == "5" { dfsCard }
                     if let errorText { WifiErrorNote(text: errorText) { self.errorText = nil } }
                     WifiSaveButton(title: "保存", busy: busy) {
@@ -1373,8 +1380,42 @@ struct WifiRadioEditorSheet: View {
         }
     }
 
+    private func radioSectionCard<Content: View>(
+        _ title: String,
+        icon: String,
+        locked: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                CardTitle(title: title, icon: icon)
+                Spacer(minLength: 8)
+                if locked {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("中继锁定")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(WifiPalette.amber)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(WifiPalette.amber.opacity(0.14), in: Capsule())
+                }
+            }
+            .padding(.bottom, 8)
+
+            content()
+                .disabled(locked)
+                .allowsHitTesting(!locked)
+                .opacity(locked ? 0.42 : 1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
     private var channelCard: some View {
-        CardPanel("信道", icon: "antenna.radiowaves.left.and.right") {
+        radioSectionCard("信道", icon: "antenna.radiowaves.left.and.right", locked: repeaterLocked) {
             HStack(spacing: 8) {
                 Button {
                     channel = "auto"
@@ -1417,7 +1458,7 @@ struct WifiRadioEditorSheet: View {
     }
 
     private var widthCard: some View {
-        CardPanel("频宽", icon: "arrow.left.and.right") {
+        radioSectionCard("频宽", icon: "arrow.left.and.right", locked: repeaterLocked) {
             if band.widthOptions.isEmpty {
                 Text("这一频段不支持改频宽")
                     .font(UI.label())
@@ -1523,7 +1564,7 @@ struct WifiRadioEditorSheet: View {
     }
 
     private var dfsCard: some View {
-        CardPanel("DFS 信道", icon: "dot.radiowaves.left.and.right") {
+        radioSectionCard("DFS 信道", icon: "dot.radiowaves.left.and.right", locked: repeaterLocked) {
             HStack(spacing: 9) {
                 Text("允许使用 DFS 信道").font(UI.row())
                 Spacer(minLength: 8)
