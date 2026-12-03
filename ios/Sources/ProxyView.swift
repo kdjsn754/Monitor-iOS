@@ -995,7 +995,7 @@ private struct ProxyConfigCenterView: View {
 
                 if let notice = model.notice {
                     NoticeRow(notice: notice)
-                        .cardSurface(horizontal: 14, vertical: 11)
+                        .cardSurface(horizontal: 14, top: 11, bottom: 11)
                 }
 
                 switch tab {

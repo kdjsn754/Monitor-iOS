@@ -106,10 +106,10 @@ struct LanSettingsView: View {
 
             CardRule()
 
-            WifiMetricRow(items: [
-                WifiMetric(id: "wan", label: "WAN 状态", value: wanSummaryLabel),
-                WifiMetric(id: "wired", label: "有线终端", value: "\(info.onlineWired) 台"),
-                WifiMetric(id: "maxspd", label: "最高协商", value: maxPortSpeedLabel)
+            WifiMetrics(items: [
+                WifiMetric(label: "WAN 状态", value: wanSummaryLabel),
+                WifiMetric(label: "有线终端", value: "\(info.onlineWired) 台"),
+                WifiMetric(label: "最高协商", value: maxPortSpeedLabel)
             ])
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -203,10 +203,10 @@ struct LanSettingsView: View {
 
             CardRule()
 
-            WifiMetricRow(items: [
-                WifiMetric(id: "leases", label: "已用租约", value: info.leaseCount > 0 ? "\(info.leaseCount) 个" : "0 个"),
-                WifiMetric(id: "range", label: "分配范围", value: rangeText),
-                WifiMetric(id: "lease", label: "租约时长", value: leaseText)
+            WifiMetrics(items: [
+                WifiMetric(label: "已用租约", value: info.leaseCount > 0 ? "\(info.leaseCount) 个" : "0 个"),
+                WifiMetric(label: "分配范围", value: rangeText),
+                WifiMetric(label: "租约时长", value: leaseText)
             ])
 
             WifiCardActionButton(title: "修改 DHCP 设置",
