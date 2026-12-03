@@ -218,7 +218,10 @@ struct NetworkView: View {
         let leaves = leafNodes
         return VStack(spacing: 0) {
             internetNode(openUplink: openUplink)
-            connector(ok: info.uplinkOK)
+            TopoUplinkConnector(
+                ok: info.uplinkOK,
+                activeTraffic: (info.rxSpeed + info.txSpeed) > 1024
+            )
             routerHub
             if !leaves.isEmpty {
                 TopoFork(leaves: leaves, spacing: Self.leafSpacing)
@@ -236,8 +239,7 @@ struct NetworkView: View {
         .background { topologyPanel }
     }
 
-    /// 图的底：一张圆角卡 + 一层从蓝到青的极淡渐变。
-    /// 有了这层底色，整块读起来是「一张图」，而不是三张并排的白卡。
+    /// 图的底：一张圆角卡 + 顶到中枢的淡光晕渐变，增强层次感。
     private var topologyPanel: some View {
         RoundedRectangle(cornerRadius: 24, style: .continuous)
             .fill(Color.clear)
@@ -259,6 +261,17 @@ struct NetworkView: View {
                     )
             }
             .overlay {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(
+                        RadialGradient(
+                            colors: [NetPalette.wan.opacity(0.11), Color.clear],
+                            center: UnitPoint(x: 0.5, y: 0.44),
+                            startRadius: 10,
+                            endRadius: 175
+                        )
+                    )
+            }
+            .overlay {
                 AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 24, style: .continuous),
                                width: 0.6, strength: 0.45)
             }
@@ -275,6 +288,7 @@ struct NetworkView: View {
             openUplink()
         } label: {
             HStack(spacing: 7) {
+                TopoStatusDot(active: on, color: NetPalette.wan)
                 Image(systemName: uplinkNodeIcon)
                     .font(.system(size: 12, weight: .semibold))
                 Text(info.uplinkLabel)
@@ -294,15 +308,15 @@ struct NetworkView: View {
                     .opacity(0.55)
             }
             .foregroundStyle(on ? NetPalette.wan : Color.secondary)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7.5)
             .background {
                 AdaptiveFill(shape: Capsule(), color: Color(.systemBackground))
                     .overlay {
                         // 描边颜色照旧跟着「通没通」走（在线蓝、断开灰），只把不透明度交给滑块。
                         AdaptiveBorder(shape: Capsule(),
                                        color: on ? NetPalette.wan : Color(.separator),
-                                       width: 0.8, strength: 0.35)
+                                       width: 0.85, strength: 0.38)
                     }
                     .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
             }
@@ -321,42 +335,12 @@ struct NetworkView: View {
         }
     }
 
-    /// 出口 → 路由器 的那一截竖线：上深下浅，像光从出口流进路由器；断线整段变灰。
-    private func connector(ok: Bool) -> some View {
-        let stops: [Color] = ok
-            ? [NetPalette.wan.opacity(0.55), NetPalette.wan.opacity(0.10)]
-            : [Color(.systemGray4), Color(.systemGray5)]
-        return Capsule()
-            .fill(LinearGradient(colors: stops, startPoint: .top, endPoint: .bottom))
-            .frame(width: 2, height: 20)
-    }
-
-    /// 中心：同心圆环（两道淡环 + 白底内圆），圈里是**这台机器的官方线稿**——固件
-    /// `/www/model.svg` 那张，官方 App 用的也是它（用户 2026-11-16：「官方软件有这样的
-    /// 实图用官方软件的」）。以前这里是 `wifi.router` 那个通用符号（塔架 + 信号弧），
-    /// 跟 GL-MT3600BE 完全不像。圆环从 78/63 放大到 88/74、内圆 49→66，才装得下那张图。
-    /// 下面是名字、局域网地址、实时上下行两个胶囊。整张图的视觉重心。
-    ///
-    /// **v2.9.5 起这一圈不再能点**（用户 2026-11-15：「拓扑图中间的路由器图标去掉
-    /// 点击跳转到局域网页面，只保留有线的」）。原来它右下角挂着一枚小箭头，
-    /// 点它和点最下面那片「有线」都进同一个「局域网与端口」页——同一个入口画两遍，
-    /// 反而让人以为中间那圈是另一件事。现在入口只有「有线」那一片：
-    /// 那片叶子本来就是「局域网」这一侧，点它进局域网页最自然。
+    /// 中心：同心圆环 + 柔光雷达扩散动效 + 官方线稿（不加白底）。
     private var routerHub: some View {
         VStack(spacing: 5) {
             ZStack {
-                Circle()
-                    .fill(NetPalette.wan.opacity(0.09))
-                    .frame(width: 88, height: 88)
-                Circle()
-                    .strokeBorder(NetPalette.wan.opacity(0.22), lineWidth: 1)
-                    .frame(width: 88, height: 88)
-                Circle()
-                    .strokeBorder(NetPalette.wan.opacity(0.12), lineWidth: 0.8)
-                    .frame(width: 74, height: 74)
+                TopoRouterHalo(active: info.uplinkOK)
                 // **圈里不放白底**（v3.0.8，用户 03:09 看实机截图：「不要路由器图标的白底」）。
-                // 原来是 `AdaptiveFill(Circle, systemBackground)` 66pt + 柔和阴影，缩在淡蓝环里
-                // 像贴了一块膏药，也把线稿周围压出一圈硬边。现在线稿直接坐在淡蓝圆上。
                 RouterModelGlyph(width: 56, tint: NetPalette.wan)
             }
             .padding(.bottom, 3)
@@ -397,6 +381,7 @@ struct NetworkView: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
         .background { Capsule().fill(color.opacity(0.10)) }
+        .animation(.snappy(duration: 0.35), value: bytes)
     }
 
     /// 叶子：2.4G / 5G 各一片，最后一片是有线。
@@ -454,13 +439,22 @@ struct NetworkView: View {
     /// 频段仅作状态展示（无线设置统一从「无线 → 管理」进入），有线点开是局域网与端口二级页。
     private func leafNode(_ leaf: TopoLeaf, openLan: @escaping () -> Void) -> some View {
         let content = VStack(spacing: 5) {
-            ZStack {
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    Circle()
+                        .fill(leaf.color.opacity(leaf.on ? 0.15 : 0.07))
+                        .frame(width: 34, height: 34)
+                    Circle()
+                        .strokeBorder(leaf.color.opacity(leaf.on ? 0.28 : 0), lineWidth: 0.8)
+                        .frame(width: 34, height: 34)
+                    Image(systemName: leaf.icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(leaf.on ? leaf.color : Color(.systemGray3))
+                }
                 Circle()
-                    .fill(leaf.color.opacity(leaf.on ? 0.15 : 0.07))
-                    .frame(width: 34, height: 34)
-                Image(systemName: leaf.icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(leaf.on ? leaf.color : Color(.systemGray3))
+                    .fill(leaf.on ? leaf.color : Color(.systemGray3))
+                    .frame(width: 6, height: 6)
+                    .offset(x: 1, y: -1)
             }
             .padding(.bottom, 2)
             HStack(spacing: 3) {
@@ -493,6 +487,16 @@ struct NetworkView: View {
         .background {
             AdaptiveFill(shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
                          color: Color(.systemBackground))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [leaf.on ? leaf.color.opacity(0.06) : Color.clear, Color.clear],
+                                startPoint: .top,
+                                endPoint: .center
+                            )
+                        )
+                }
                 .overlay {
                     AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
                                    color: leaf.on ? leaf.color : Color(.separator),
@@ -1004,7 +1008,7 @@ struct NetworkView: View {
             SkeletonBar(width: 132, height: 32, radius: 16)
             Capsule()
                 .fill(Color.primary.opacity(0.06))
-                .frame(width: 2, height: 20)
+                .frame(width: 2, height: 28)
             VStack(spacing: 5) {
                 ZStack {
                     Circle()
@@ -1618,52 +1622,243 @@ struct TopoLeaf: Identifiable {
     let band: WifiBandInfo?
 }
 
-/// 路由器节点下面那三条分叉线。
-///
-/// 三列的宽度和间距必须和上面 `HStack(spacing:)` 完全一致，否则线会歪到节点外面——
-/// 所以 `spacing` 由调用方传进来，两边共用一个常量。
-/// 用 `Canvas` 一次画完再 `.drawingGroup()` 压成离屏图层，滚动时只做位移合成
-/// （同 `SpeedSparkline`，见 v2.2.0）。
-private struct TopoFork: View {
-    let leaves: [TopoLeaf]
-    let spacing: CGFloat
+/// 出口状态呼吸灯：在线时温和呼吸光环，离线静止为灰点。
+private struct TopoStatusDot: View {
+    let active: Bool
+    let color: Color
+    @State private var pulse = false
 
     var body: some View {
-        Canvas { context, size in
-            guard !leaves.isEmpty, size.width > 1 else { return }
-            let count = CGFloat(leaves.count)
-            let column = (size.width - spacing * (count - 1)) / count
-            let midX = size.width / 2
-            let branchY = size.height * 0.42
-
-            // 主干：从路由器底部走到分叉点。
-            var trunk = Path()
-            trunk.move(to: CGPoint(x: midX, y: 0))
-            trunk.addLine(to: CGPoint(x: midX, y: branchY))
-            context.stroke(trunk,
-                           with: .color(Color.primary.opacity(0.13)),
-                           style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-
-            for (index, leaf) in leaves.enumerated() {
-                let cx = column * CGFloat(index) + spacing * CGFloat(index) + column / 2
-                var branch = Path()
-                branch.move(to: CGPoint(x: midX, y: branchY))
-                branch.addQuadCurve(to: CGPoint(x: cx, y: size.height),
-                                    control: CGPoint(x: cx,
-                                                     y: branchY + (size.height - branchY) * 0.62))
-                let color = leaf.on ? leaf.color : Color(.systemGray4)
-                context.stroke(branch,
-                               with: .color(color.opacity(leaf.on ? 0.55 : 0.9)),
-                               style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+        ZStack {
+            if active {
+                Circle()
+                    .fill(color.opacity(pulse ? 0.0 : 0.35))
+                    .frame(width: 12, height: 12)
+                    .scaleEffect(pulse ? 1.45 : 0.75)
+            }
+            Circle()
+                .fill(active ? color : Color(.systemGray3))
+                .frame(width: 6, height: 6)
+        }
+        .frame(width: 12, height: 12)
+        .onAppear {
+            guard active else { return }
+            withAnimation(.easeOut(duration: 1.9).repeatForever(autoreverses: false)) {
+                pulse = true
             }
         }
-        .drawingGroup()
-        .frame(height: 40)
+        .onChange(of: active) { _, isNow in
+            if isNow {
+                pulse = false
+                withAnimation(.easeOut(duration: 1.9).repeatForever(autoreverses: false)) {
+                    pulse = true
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    pulse = false
+                }
+            }
+        }
         .accessibilityHidden(true)
     }
 }
 
-/// 拓扑分叉线的首帧占位：同构 40pt 高度的三路灰色弧线，防止真图出来时整块高度下推。
+/// 路由器中枢同心光环：在线时缓慢向外扩散雷达脉冲圈，离线为静帧低对比双环。
+private struct TopoRouterHalo: View {
+    let active: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var ripple = false
+
+    var body: some View {
+        ZStack {
+            if active {
+                Circle()
+                    .strokeBorder(NetPalette.wan.opacity(ripple ? 0.0 : 0.26), lineWidth: 1.2)
+                    .frame(width: 88, height: 88)
+                    .scaleEffect(ripple ? 1.18 : 0.94)
+            }
+            Circle()
+                .fill(active ? NetPalette.wan.opacity(0.09) : Color.primary.opacity(0.04))
+                .frame(width: 88, height: 88)
+            Circle()
+                .strokeBorder(active ? NetPalette.wan.opacity(0.24) : Color.primary.opacity(0.10), lineWidth: 1)
+                .frame(width: 88, height: 88)
+            Circle()
+                .strokeBorder(active ? NetPalette.wan.opacity(0.13) : Color.primary.opacity(0.06), lineWidth: 0.8)
+                .frame(width: 74, height: 74)
+        }
+        .onAppear { syncAnimation() }
+        .onChange(of: active) { _, _ in syncAnimation() }
+        .onChange(of: scenePhase) { _, _ in syncAnimation() }
+    }
+
+    private func syncAnimation() {
+        if active && scenePhase == .active {
+            ripple = false
+            withAnimation(.easeOut(duration: 2.8).repeatForever(autoreverses: false)) {
+                ripple = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                ripple = false
+            }
+        }
+    }
+}
+
+/// 出口 → 路由器的动态竖线：在线时流动一颗带光晕的微粒下行进入路由器；断线为灰色虚线。
+private struct TopoUplinkConnector: View {
+    let ok: Bool
+    let activeTraffic: Bool
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Group {
+            if ok {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: scenePhase != .active)) { timeline in
+                    Canvas { context, size in
+                        drawLive(context: context, size: size, now: timeline.date.timeIntervalSinceReferenceDate)
+                    }
+                }
+            } else {
+                Canvas { context, size in
+                    drawOffline(context: context, size: size)
+                }
+            }
+        }
+        .frame(width: 18, height: 28)
+        .accessibilityHidden(true)
+    }
+
+    private func drawLive(context: GraphicsContext, size: CGSize, now: TimeInterval) {
+        let midX = size.width / 2
+        let topY: CGFloat = 2
+        let bottomY = size.height - 2
+        var path = Path()
+        path.move(to: CGPoint(x: midX, y: topY))
+        path.addLine(to: CGPoint(x: midX, y: bottomY))
+
+        let grad = Gradient(colors: [NetPalette.wan.opacity(0.58), NetPalette.wan.opacity(0.16)])
+        context.stroke(
+            path,
+            with: .linearGradient(grad, startPoint: CGPoint(x: midX, y: topY), endPoint: CGPoint(x: midX, y: bottomY)),
+            style: StrokeStyle(lineWidth: 2, lineCap: .round)
+        )
+
+        let period: Double = activeTraffic ? 1.35 : 2.2
+        let phase = (now.truncatingRemainder(dividingBy: period)) / period
+        let py = topY + (bottomY - topY) * CGFloat(phase)
+        let alpha = min(1.0, min(phase * 5.0, (1.0 - phase) * 5.0))
+        let glowRect = CGRect(x: midX - 4.2, y: py - 4.2, width: 8.4, height: 8.4)
+        let coreRect = CGRect(x: midX - 2.0, y: py - 2.0, width: 4.0, height: 4.0)
+        context.fill(Path(ellipseIn: glowRect), with: .color(NetPalette.wan.opacity(0.28 * alpha)))
+        context.fill(Path(ellipseIn: coreRect), with: .color(NetPalette.wan.opacity(0.95 * alpha)))
+    }
+
+    private func drawOffline(context: GraphicsContext, size: CGSize) {
+        let midX = size.width / 2
+        var path = Path()
+        path.move(to: CGPoint(x: midX, y: 2))
+        path.addLine(to: CGPoint(x: midX, y: size.height - 2))
+        context.stroke(
+            path,
+            with: .color(Color(.systemGray4)),
+            style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [3, 3])
+        )
+    }
+}
+
+/// 路由器节点下面那三条动态分叉线。
+///
+/// 在线分支沿主干→二次贝塞尔弧线错峰滑行光晕微粒；关闭分支呈虚线；
+/// 非活动后台状态时自动暂停 TimelineView 节省能耗。
+private struct TopoFork: View {
+    let leaves: [TopoLeaf]
+    let spacing: CGFloat
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var anyOn: Bool { leaves.contains(where: \.on) }
+
+    var body: some View {
+        Group {
+            if anyOn {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: scenePhase != .active)) { timeline in
+                    let period: Double = 2.4
+                    let phase = (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period)) / period
+                    Canvas { context, size in
+                        drawFork(context: context, size: size, phase: phase)
+                    }
+                }
+            } else {
+                Canvas { context, size in
+                    drawFork(context: context, size: size, phase: nil)
+                }
+            }
+        }
+        .frame(height: 44)
+        .accessibilityHidden(true)
+    }
+
+    private func drawFork(context: GraphicsContext, size: CGSize, phase: Double?) {
+        guard !leaves.isEmpty, size.width > 1 else { return }
+        let count = CGFloat(leaves.count)
+        let column = (size.width - spacing * (count - 1)) / count
+        let midX = size.width / 2
+        let branchY = size.height * 0.40
+
+        var trunk = Path()
+        trunk.move(to: CGPoint(x: midX, y: 0))
+        trunk.addLine(to: CGPoint(x: midX, y: branchY))
+        context.stroke(
+            trunk,
+            with: .color(anyOn ? NetPalette.wan.opacity(0.28) : Color(.systemGray4).opacity(0.75)),
+            style: StrokeStyle(lineWidth: 1.7, lineCap: .round)
+        )
+
+        for (index, leaf) in leaves.enumerated() {
+            let cx = column * CGFloat(index) + spacing * CGFloat(index) + column / 2
+            let ctrl = CGPoint(x: cx, y: branchY + (size.height - branchY) * 0.62)
+            var branch = Path()
+            branch.move(to: CGPoint(x: midX, y: branchY))
+            branch.addQuadCurve(to: CGPoint(x: cx, y: size.height), control: ctrl)
+
+            if leaf.on {
+                context.stroke(
+                    branch,
+                    with: .color(leaf.color.opacity(0.50)),
+                    style: StrokeStyle(lineWidth: 1.7, lineCap: .round)
+                )
+                if let phase {
+                    let u = (phase + Double(index) * 0.33).truncatingRemainder(dividingBy: 1.0)
+                    let pt: CGPoint
+                    if u < 0.28 {
+                        let k = CGFloat(u / 0.28)
+                        pt = CGPoint(x: midX, y: branchY * k)
+                    } else {
+                        let t = CGFloat((u - 0.28) / 0.72)
+                        let inv = 1.0 - t
+                        let x = inv * inv * midX + 2 * inv * t * ctrl.x + t * t * cx
+                        let y = inv * inv * branchY + 2 * inv * t * ctrl.y + t * t * size.height
+                        pt = CGPoint(x: x, y: y)
+                    }
+                    let alpha = min(1.0, min(u * 6.0, (1.0 - u) * 6.0))
+                    let glowRect = CGRect(x: pt.x - 4.0, y: pt.y - 4.0, width: 8.0, height: 8.0)
+                    let coreRect = CGRect(x: pt.x - 1.9, y: pt.y - 1.9, width: 3.8, height: 3.8)
+                    context.fill(Path(ellipseIn: glowRect), with: .color(leaf.color.opacity(0.28 * alpha)))
+                    context.fill(Path(ellipseIn: coreRect), with: .color(leaf.color.opacity(0.95 * alpha)))
+                }
+            } else {
+                context.stroke(
+                    branch,
+                    with: .color(Color(.systemGray4).opacity(0.85)),
+                    style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [4, 4])
+                )
+            }
+        }
+    }
+}
+
+/// 拓扑分叉线的首帧占位：同构 44pt 高度的三路灰色弧线，防止真图出来时整块高度下推。
 private struct TopoForkSkeleton: View {
     let spacing: CGFloat
 
@@ -1673,7 +1868,7 @@ private struct TopoForkSkeleton: View {
             let count: CGFloat = 3
             let column = (size.width - spacing * (count - 1)) / count
             let midX = size.width / 2
-            let branchY = size.height * 0.42
+            let branchY = size.height * 0.40
             let color = Color.primary.opacity(0.08)
 
             var trunk = Path()
@@ -1696,7 +1891,7 @@ private struct TopoForkSkeleton: View {
             }
         }
         .drawingGroup()
-        .frame(height: 40)
+        .frame(height: 44)
         .accessibilityHidden(true)
     }
 }

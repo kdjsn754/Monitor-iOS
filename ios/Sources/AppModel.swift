@@ -5534,8 +5534,9 @@ private struct NetVap {
             let fields = splitFields(line)
             switch fields.first ?? "" {
             case "HW" where fields.count >= 2:
-                if let bytes = UInt64(fields[1]), bytes >= 1024 * 1024 {
-                    hwTotal = bytes
+                let parsed = parseHardwareFlashBytes(fields.dropFirst().joined())
+                if parsed >= 1024 * 1024 {
+                    hwTotal = parsed
                 }
             case "ROM" where fields.count >= 3:
                 romTotal = (UInt64(fields[1]) ?? 0) * 1024
@@ -5590,6 +5591,42 @@ private struct NetVap {
             appUsed: fsUsed,
             available: capacity > used ? capacity - used : 0
         )
+    }
+
+    /// 解析 `/proc/gl-hw-info/flash_size` 等硬件节点输出的容量字符串。
+    /// GL 固件常返回 `"512MB"` / `"512"`（以 MB 为单位）或字节整数（如 `"536870912"`）。
+    private func parseHardwareFlashBytes(_ raw: String) -> UInt64 {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !cleaned.isEmpty else { return 0 }
+
+        var numberText = ""
+        var unitText = ""
+        var sawDigit = false
+        for ch in cleaned {
+            if unitText.isEmpty && ((ch >= "0" && ch <= "9") || ch == ".") {
+                numberText.append(ch)
+                if ch >= "0" && ch <= "9" { sawDigit = true }
+            } else if ch != " " && ch != "\t" {
+                unitText.append(ch)
+            }
+        }
+        guard sawDigit, let value = Double(numberText), value > 0 else { return 0 }
+
+        let multiplier: Double
+        if unitText.contains("T") {
+            multiplier = 1024 * 1024 * 1024 * 1024
+        } else if unitText.contains("G") {
+            multiplier = 1024 * 1024 * 1024
+        } else if unitText.contains("M") {
+            multiplier = 1024 * 1024
+        } else if unitText.contains("K") {
+            multiplier = 1024
+        } else if value < 1_048_576 {
+            multiplier = 1024 * 1024
+        } else {
+            multiplier = 1
+        }
+        return UInt64((value * multiplier).rounded())
     }
 
     private func updateNetwork(_ text: String) {

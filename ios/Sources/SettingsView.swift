@@ -26,6 +26,7 @@ struct SettingsView: View {
                         // fullScreenCover（v2.3.5，用户要求全屏）：和代理页控制面板一致。
                         .fullScreenCover(item: $webPanelTarget) { target in
                             PanelView(target: target)
+                                .preferredColorScheme(.light)
                         }
                     AppearanceCard()
                     automationCard

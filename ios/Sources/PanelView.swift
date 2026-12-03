@@ -98,8 +98,9 @@ struct PanelView: View {
             // 注意这跟面板里的磨砂是两件事：磨砂回来的是**网页里**那些卡片、底栏、弹层
             // （v2.6.3 已原样保留），这里只是 App 自己在网页上方画的那一条，面板自己的
             // 顶行本来就是白底，接上去看不出接缝。
-            .toolbarBackground(Color(.systemBackground), for: .navigationBar)
+            .toolbarBackground(Color.white, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
@@ -151,6 +152,8 @@ struct PanelView: View {
                 }
             }
         }
+        // 控制面板与路由器网页后台内置 WebView 与本地网页模板普遍按浅色设计，固定为浅色避免跟随系统深色变暗或反色。
+        .preferredColorScheme(.light)
     }
 }
 
@@ -252,9 +255,10 @@ private struct PanelWebView: UIViewRepresentable {
         // 不让 WKWebView 自己再叠一层安全区内边距：SwiftUI 那边已经把视口拉到底，
         // .automatic 会再缩一次，网页底栏就又浮起来、底下重新露出底色（v2.3.6）。
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.overrideUserInterfaceStyle = .light
         webView.isOpaque = true
-        webView.backgroundColor = .systemBackground
-        webView.scrollView.backgroundColor = .systemBackground
+        webView.backgroundColor = .white
+        webView.scrollView.backgroundColor = .white
         context.coordinator.webView = webView
         context.coordinator.observe()
         context.coordinator.loadedURL = url
@@ -284,7 +288,8 @@ private struct PanelWebView: UIViewRepresentable {
     /// `will-change: transform`，让它自己成为合成层，拖动时只做图层位移。
     static let cssFixScript = #"""
     (function(){
-      var CSS = '.status-bar-tint{display:none!important}' +
+      var CSS = ':root{color-scheme:light!important}' +
+        '.status-bar-tint{display:none!important}' +
         '.home-page > .overflow-hidden > .absolute{will-change:transform}';
       var ID = 'owmPanelCssFix';
       var obs = null;
@@ -331,6 +336,9 @@ private struct PanelWebView: UIViewRepresentable {
     /// 同一个地址就不动它，只有面板地址真的变了（换端口 / 换 dashboard）才重载。
     /// 网页自己跳路由（zashboard 是单页应用，`webView.url` 会变）也不会被这里打断。
     func updateUIView(_ webView: WKWebView, context: Context) {
+        if webView.overrideUserInterfaceStyle != .light {
+            webView.overrideUserInterfaceStyle = .light
+        }
         guard context.coordinator.loadedURL != url else { return }
         context.coordinator.loadedURL = url
         webView.load(URLRequest(url: url))

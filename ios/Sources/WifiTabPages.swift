@@ -1880,9 +1880,15 @@ private struct MloAggregateHero: View {
     private var tint: Color { WifiPalette.accent }
 
     private var shortModel: String {
-        let trimmed = model.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return "Wi-Fi 7" }
-        return trimmed.hasPrefix("GL-") ? String(trimmed.dropFirst(3)) : trimmed
+        var text = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "Wi-Fi 7" }
+        for prefix in ["GL.iNet ", "GL.iNet", "gl.inet ", "glinet "] {
+            if text.lowercased().hasPrefix(prefix.lowercased()) {
+                text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
+        return text.isEmpty ? "Wi-Fi 7" : text
     }
 
     var body: some View {
@@ -1893,9 +1899,10 @@ private struct MloAggregateHero: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(0.75)
+                    .multilineTextAlignment(.center)
             }
-            .frame(width: 60)
+            .frame(width: 82)
 
             ZStack {
                 MloCurveConnector(active: isOn, tint: tint)
