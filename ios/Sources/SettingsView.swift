@@ -629,7 +629,7 @@ private struct WebPanelChoiceOverlay: View {
         return Button {
             onSelect(kind)
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
                         .fill(tint.opacity(0.14))
@@ -642,19 +642,22 @@ private struct WebPanelChoiceOverlay: View {
                 .frame(width: 44, height: 44)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         Text(kind.title)
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
 
+                        Spacer(minLength: 4)
+
                         Text(verbatim: "端口 \(port)")
                             .font(.system(size: 11, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(tint)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
+                            .frame(minWidth: 66)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
                             .background(tint.opacity(0.12), in: Capsule())
                             .fixedSize(horizontal: true, vertical: false)
                     }
@@ -664,8 +667,7 @@ private struct WebPanelChoiceOverlay: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-
-                Spacer(minLength: 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 ZStack {
                     Circle()

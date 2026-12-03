@@ -263,10 +263,9 @@ struct WifiSettingsView: View {
     }
 }
 
-/// 顶栏四段切换。
+/// 顶栏四段浮游胶囊切换（v3.7.1 重构）。
 ///
-/// 尺寸照安卓版 `WifiModeBar`：圆角 13 的外框、4 的内衬、每格高 34、圆角 9.5，
-/// 选中格用主色 12% 底 + 深一档的主色字，正在广播的格右侧点一颗 5.5 的绿点。
+/// 全圆角柔雾托盘 + `matchedGeometryEffect` 实感浮块，正在广播的一栏右侧点缀极小绿点。
 private struct WifiModeBar: View {
     let tabs: [WifiNetTab]
     let live: Set<WifiNetTab>
@@ -275,67 +274,66 @@ private struct WifiModeBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
     @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
+    @Namespace private var indicator
 
     var body: some View {
         let fillAlpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
         let dark = colorScheme == .dark
+        let trayColor = dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.055)
         let activeFill = dark
-            ? WifiPalette.accent.opacity(0.22)
-            : Color.white.opacity(max(0.16, fillAlpha))
-        let activeBorder = dark
-            ? WifiPalette.ink.opacity(0.28)
-            : WifiPalette.accent.opacity(0.16)
-        let trayColor = dark
-            ? Color(.secondarySystemGroupedBackground)
-            : Color(red: 0.945, green: 0.961, blue: 0.978)
+            ? WifiPalette.accent.opacity(0.26)
+            : Color.white.opacity(max(0.28, fillAlpha))
 
         return HStack(spacing: 3) {
             ForEach(tabs) { item in
                 let on = item == selection
                 Button {
                     if selection != item {
-                        withAnimation(.easeInOut(duration: 0.18)) { selection = item }
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            selection = item
+                        }
                     }
                 } label: {
                     HStack(spacing: 4) {
                         Text(item.title)
-                            .font(.system(size: 12.5, weight: on ? .semibold : .medium))
-                            .foregroundStyle(on ? WifiPalette.ink : Color.secondary)
+                            .font(.system(size: 13, weight: on ? .semibold : .medium))
+                            .foregroundStyle(on ? (dark ? WifiPalette.ink : Color.primary) : Color.secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         if live.contains(item) {
                             Circle()
                                 .fill(WifiPalette.live)
-                                .frame(width: 5.5, height: 5.5)
+                                .frame(width: 5, height: 5)
                         }
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 34)
                     .background {
-                        RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                            .fill(on ? activeFill : Color.clear)
-                    }
-                    .overlay {
                         if on {
-                            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                                .strokeBorder(activeBorder, lineWidth: 0.6)
+                            Capsule()
+                                .fill(activeFill)
+                                .overlay {
+                                    if dark {
+                                        Capsule()
+                                            .strokeBorder(WifiPalette.ink.opacity(0.25), lineWidth: 0.6)
+                                    }
+                                }
+                                .shadow(color: dark ? .clear : Color.black.opacity(bgOn ? 0.04 : 0.08),
+                                        radius: 5, y: 2)
+                                .matchedGeometryEffect(id: "wifiTabPill", in: indicator)
                         }
                     }
-                    .shadow(color: on && !dark && !bgOn ? Color.black.opacity(0.06) : .clear,
-                            radius: 3, y: 1)
-                    .contentShape(Rectangle())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
+        .padding(3.5)
         .background {
-            AdaptiveFill(shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                         color: trayColor)
+            AdaptiveFill(shape: Capsule(), color: trayColor)
         }
         .overlay {
-            AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                           width: 0.6, strength: 0.35)
+            AdaptiveBorder(shape: Capsule(), width: 0.5, strength: dark ? 0.25 : 0.18)
         }
     }
 }

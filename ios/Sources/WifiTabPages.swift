@@ -1,27 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// 无线页的四类网络分屏（v3.4.6）。
+/// 无线页的四类网络分屏（v3.7.1 彻底重构版）。
 ///
-/// **这一版是照着 `E:\Gemini\glinet-monitor` 的 `WifiSettingsScreen.kt` 一比一对齐的**，
-/// 不再只是「结构类似」（用户在 v3.4.5 之后回「界面完全不一样，做一样的」）。
-/// 对齐的几处硬指标，改之前先读一遍：
-///
-/// | 位置 | 参考实现（dp / sp） | 这里 |
-/// | --- | --- | --- |
-/// | 卡片内图盒 | 圆角 13、`adaptiveSubSurfaceColor()`、内衬 11×9（主网络）/ 10×10（其余） | 同 |
-/// | 图与读数之间 | `Spacer(10)` + `CardRule()` + `Spacer(8)` | 同，**不许把读数直接贴在图下面** |
-/// | 三格读数 | 纯文本三列：标签 10.5 三级灰 / 值 13 半粗 / 副行 10 三级灰，列距 8 | 同，**不许给读数加底色块** |
-/// | 频段行 | 行距 11、上下 6.5、标签 44×30、SSID 14.5 半粗、胶囊距 5 | 同 |
-/// | 密码行 | 缩进 55、字 11.5、眼睛 15、复制 11.5 半粗、行距 7 | 同 |
-/// | 卡头右侧 | `WifiStatusPill`：10.5 半粗、色 12% 底、内衬 8×2.5；纯文字项是 11.5 三级灰 | 同 |
-/// | 软按钮 / 主按钮 | 38×圆角 11 / 42×圆角 12，13.5 与 14 半粗 | 同 |
-///
-/// 与安卓版**有意**不同的三处（别照着「补全」）：
-/// 1. **没有「删除」按钮**：`AppModel` 里没有删 `wifi-iface` 段的写入口，摆一颗按不动的
-///    按钮比不摆更糟；现在只留一颗「修改」（参考里是「修改 + 删除」并排）。
-/// 2. **没有二维码分享**：iOS 侧还没做 `QrShareTarget` 那条链路，密码行只有「眼睛 + 复制」。
-/// 3. **颜色守「一页一族主色」**：主网络与访客走蓝、IoT 走青；绿点只表示「正在广播」。
+/// - 上半部分（L26–500）保留公共小件，供 `ScheduleView.swift` 与弹窗共同复用；
+/// - 下半部分彻底重构主网络与附加网络（访客 / IoT / MLO）视觉与结构：
+///   - 主网络页：`heroSpectrumCard`（在线数大号标题 + 无边框平滑高斯频谱波峰）+ 每频段一张融合控制卡；
+///   - 附加网络页：`GuestIsolationHero` / `IotCoverageHero` / `MloAggregateHero` 现代矢量英雄视觉 + 融合控制卡；
+///   - 全程去除了套盒嵌套与杂乱带框小标签，严守「一页一族主色」与深浅色 / 自定义背景透明度自适应。
 
 // MARK: - 配色补充
 
@@ -78,10 +64,6 @@ func wifiMaskedKey(_ key: String) -> String {
 // MARK: - 卡片容器
 
 /// 卡片：`CardPanel` 的兄弟版。
-///
-/// 右上角有两种尾巴，二选一（同参考的 `trailingContent` / `trailingText`）：
-/// - `pill`：状态胶囊（`2 / 2 广播中`、`已开启`）；
-/// - `trailing`：一句灰字（`分频段独立设置`、`同频段共用`）。
 struct WifiCard<Content: View>: View {
     let title: String
     let icon: String
@@ -126,8 +108,7 @@ struct WifiCard<Content: View>: View {
     }
 }
 
-/// 图表容器的通透表面：去掉旧版固定死灰底，改用极淡冷色调微雾 + 发丝细边，
-/// 并跟随设置页「背景透明度」滑块同步变透。
+/// 图表容器的通透表面（保留供 `ScheduleView.swift` 等外部模块复用）。
 struct WifiVizSurface: ViewModifier {
     var tint: Color = WifiPalette.accent
     var radius: CGFloat = 13
@@ -153,7 +134,7 @@ struct WifiVizSurface: ViewModifier {
     }
 }
 
-/// 卡片右上角那颗状态胶囊（参考 `WifiStatusPill`）。
+/// 卡片右上角状态胶囊。
 struct WifiPill: View {
     enum Tone {
         case neutral
@@ -205,7 +186,7 @@ struct WifiPill: View {
 
 // MARK: - 读数与标签
 
-/// 一格读数：标签 10.5、值 13 半粗、副行 10。
+/// 一格读数：标签 10.5、值 13.5 半粗、副行 10。
 struct WifiMetric: Identifiable {
     let label: String
     let value: String
@@ -214,10 +195,7 @@ struct WifiMetric: Identifiable {
     var id: String { label }
 }
 
-/// 图下面那排三格读数。
-///
-/// **没有底色、没有边框、没有内衬**——参考里就是三列文本贴着卡片的边。
-/// v3.4.5 给每格套了一块 4.5% 灰底，一屏看过去像三个小方块，和「图表读数」的气质完全不对。
+/// 图下面那排三格读数（无底色、无边框）。
 struct WifiMetrics: View {
     let items: [WifiMetric]
 
@@ -231,7 +209,7 @@ struct WifiMetrics: View {
                         .lineLimit(1)
 
                     Text(item.value)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .monospacedDigit()
                         .lineLimit(1)
@@ -251,7 +229,7 @@ struct WifiMetrics: View {
     }
 }
 
-/// 名下一行小胶囊：加密方式、信道、显示/隐藏…… 传了 `tint` 就是「亮」的那一颗。
+/// 小胶囊标签（保留供 `ScheduleView.swift` 复用）。
 struct WifiChip: View {
     let text: String
     var tint: Color? = nil
@@ -288,9 +266,7 @@ struct WifiChip: View {
     }
 }
 
-/// 频段标签：固定 44×30。开着是主色淡底加细边，关掉只留透明中性细边。
-///
-/// **不许再按频段给不同颜色**（v3.4.1～v3.4.2 的教训）：一屏三个色块就会互相抢。
+/// 频段标签（保留供 `ScheduleView.swift` 复用）。
 struct WifiBandTag: View {
     let text: String
     let on: Bool
@@ -321,7 +297,7 @@ struct WifiBandTag: View {
 
 // MARK: - 通用小件
 
-/// 提示条（参考 `WifiTipBanner`）：8% 主色淡底 + 16% 细边 + 圆角 11。
+/// 提示条：8% 主色淡底 + 16% 细边 + 圆角 11。
 struct WifiTipBanner: View {
     let text: String
     var tint: Color = WifiPalette.accent
@@ -348,7 +324,7 @@ struct WifiTipBanner: View {
     }
 }
 
-/// 一行「名 — 值」（参考 `GeekKvRow`）。
+/// 一行「名 — 值」。
 struct WifiKvRow: View {
     let label: String
     let value: String
@@ -369,7 +345,7 @@ struct WifiKvRow: View {
     }
 }
 
-/// 实底主按钮（参考 `WifiPrimaryActionButton`）：高 42、圆角 12、14 半粗白字。
+/// 实底主按钮：高 42、圆角 12、14 半粗白字。
 struct WifiPrimaryButton: View {
     let text: String
     var tint: Color = WifiPalette.accent
@@ -393,7 +369,7 @@ struct WifiPrimaryButton: View {
     }
 }
 
-/// 淡底软按钮（参考 `WifiSoftButton`）：高 38、圆角 11、轻柔淡底加细边。
+/// 淡底软按钮：高 38、圆角 11。
 struct WifiSoftButton: View {
     let text: String
     var tint: Color = WifiPalette.accent
@@ -426,7 +402,7 @@ struct WifiSoftButton: View {
     }
 }
 
-/// 密码行（参考 `WifiPasswordActionRow`）：密码、眼睛、复制、二维码。
+/// 密码行（保留签名以维持外部兼容性）。
 struct WifiKeyRow: View {
     let key: String
     let revealed: Bool
@@ -434,7 +410,6 @@ struct WifiKeyRow: View {
     var tint: Color = WifiPalette.ink
     let onReveal: () -> Void
     let onCopy: () -> Void
-    /// 二维码分享。不传就不摆那颗按钮——没实现分享的页面别留一个按不动的图标。
     var onShare: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
@@ -498,11 +473,13 @@ struct WifiKeyRow: View {
     }
 }
 
-// MARK: - 主网络页
+// MARK: - 主网络页（v3.7.1 全新视觉与单卡融合设计）
 
-/// 主网络：频段频谱 → 各频段 SSID → 无线配置（信道 / 频宽 / 功率）。
+/// 主网络页：全景无线频谱卡 + 单频段融合控制卡（SSID/开关 + 射频参数微底条 + 密码动作）。
 struct WifiMainPage: View {
     @Environment(AppModel.self) private var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+
     @Binding var busyBands: Set<String>
     @Binding var externalError: String?
     let onConfirmClose: (WifiBandInfo) -> Void
@@ -511,17 +488,13 @@ struct WifiMainPage: View {
     @State private var editingRadio: WifiBandInfo?
     @State private var qrTarget: WifiQrPayload?
     @State private var revealed: Set<String> = []
+    @State private var copiedIDs: Set<String> = []
     @State private var errorText: String?
 
     private var info: NetworkInfo { model.network }
-
-    /// 中继锁定的提示色（琥珀）。跟主色分开，一眼看出这是「不能改」而不是「出错了」。
     private var amber: Color { WifiPalette.amber }
+    private var dark: Bool { colorScheme == .dark }
 
-    /// 按实机的顺序摆：6 GHz → 5 GHz → 2.4 GHz。
-    ///
-    /// `info.bands` 本身是 2.4 → 5 → 6（网络页的拓扑也用这个顺序），但官方无线页
-    /// 把最快的频段放最上面，照它来。只影响这一页的显示，不动 `info.bands`。
     private var bands: [WifiBandInfo] {
         info.bands.sorted { bandRank($0.band) < bandRank($1.band) }
     }
@@ -539,44 +512,24 @@ struct WifiMainPage: View {
     private var liveBands: [WifiBandInfo] { bands.filter(\.up) }
     private var clientCount: Int { bands.reduce(0) { $0 + $1.clients } }
 
-    /// 读数第三格要报的那一段：优先「在广播且有设备在连」的，其次任意在广播的，
-    /// 最后才退回第一段（全关时总得显示点什么）。
     private var powerBand: WifiBandInfo? {
         let live = bands.filter { $0.ssidOn && !$0.radioOff }
         if let busy = live.max(by: { $0.clients < $1.clients }) { return busy }
         return bands.first
     }
 
-    /// 主网里第一台在线设备，读数第一格的副行要报它的名字。
-    ///
-    /// **按网口认，不按「第一台不是有线的」认**：`gl-clients` 的 `dev` 就是设备挂的
-    /// 那一个 VAP（`rai0` / `ra1`…），访客手机与 IoT 设备挂的是同一台机器的别的 VAP。
-    /// 以前取第一台无线设备，主网络下面报出来的名字经常是访客的手机。
-    private var firstClient: NetClient? {
-        let online = info.onlineClients.filter { !$0.wired }
-        let live = bands.filter { $0.ssidOn && !$0.radioOff }
-        let ifnames = Set(live.map(\.ifname).filter { !$0.isEmpty })
-        if !ifnames.isEmpty, let hit = online.first(where: { !$0.dev.isEmpty && ifnames.contains($0.dev) }) {
-            return hit
-        }
-        // 这台固件没有 `dev`，只能按「网络归属 + 频段标签」两条一起对：
-        // 先要求 `netTag == main`，否则 2.4G 的粗标签会把 IoT / 访客的设备也放进来，
-        // 主网络下面就会报一台别人的设备名（用户报的「数据显示有问题」）。
-        let tags = Set(live.map { wifiShortBand($0.band) })
-        if let hit = online.first(where: { $0.netTag == "main" && tags.contains($0.iface) }) {
-            return hit
-        }
-        return online.first { $0.netTag == "main" }
+    private var maxWidthText: String {
+        let pool = liveBands.isEmpty ? bands : liveBands
+        let best = pool.compactMap { Int($0.width) }.max() ?? 0
+        return best > 0 ? "\(best) MHz" : "—"
     }
 
-    /// 中继正在用的那个频段。改它的信道 / 频宽等于把上级连接掐掉，官方在界面上锁住。
     private var repeaterLockedBand: String {
         guard info.uplink == .repeater else { return "" }
         let raw = info.repeater.lockBand.lowercased()
         if raw.hasPrefix("2") { return "2.4" }
         if raw.hasPrefix("5") { return "5" }
         if raw.hasPrefix("6") { return "6" }
-        // 没锁频段时按上级信道推断：14 以上只可能是 5G。
         if let channel = Int(info.upstreamChannel), channel > 0 {
             return channel > 14 ? "5" : "2.4"
         }
@@ -594,14 +547,18 @@ struct WifiMainPage: View {
     var body: some View {
         ScrollView {
             VStack(spacing: UI.cardSpacing) {
-                spectrumCard
-                mainCard
-                radioCard
-                if let errorText { WifiErrorNote(text: errorText) { self.errorText = nil } }
+                heroSpectrumCard
+
+                ForEach(bands) { band in
+                    bandCard(band)
+                }
+
+                if let errorText {
+                    WifiErrorNote(text: errorText) { self.errorText = nil }
+                }
             }
             .padding(.horizontal, UI.pagePadding)
             .padding(.top, 2)
-            // 底栏是浮在内容上的玻璃条：不留这一截，最后一张卡会被它盖住。
             .padding(.bottom, 44)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -622,86 +579,108 @@ struct WifiMainPage: View {
         }
     }
 
-    // MARK: 频谱
+    // MARK: 全景无线频谱卡
 
-    private var spectrumCard: some View {
-        WifiCard(title: "频段频谱与广播状态",
-                icon: "chart.line.uptrend.xyaxis",
-                pill: WifiPill(text: "\(liveBands.count) / \(bands.count) 广播中",
-                               tone: liveBands.isEmpty ? .neutral : .live)) {
-            VStack(spacing: 8) {
+    private var heroSpectrumCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("无线总览")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text("\(clientCount)")
+                            .font(.system(size: 28, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                        Text("台在线")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(liveBands.isEmpty ? Color.secondary.opacity(0.45) : WifiPalette.live)
+                        .frame(width: 5.5, height: 5.5)
+                    Text("\(liveBands.count)/\(bands.count) 广播中")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(liveBands.isEmpty ? Color.secondary : WifiPalette.liveInk)
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    liveBands.isEmpty
+                        ? Color.primary.opacity(0.06)
+                        : WifiPalette.live.opacity(dark ? 0.16 : 0.12),
+                    in: Capsule()
+                )
+            }
+
+            VStack(spacing: 12) {
                 ForEach(bands) { band in
-                    envelopeRow(band)
+                    spectrumTrackRow(band)
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .modifier(WifiVizSurface(tint: WifiPalette.accent))
+            .padding(.top, 2)
 
             CardRule()
-                .padding(.top, 10)
 
             WifiMetrics(items: [
-                WifiMetric(label: "在线终端",
-                           value: "\(clientCount) 台",
-                           sub: firstClient.map { clientCount > 1 ? "\($0.displayName) 等" : $0.displayName }
-                               ?? (clientCount > 0 ? "主网已连入" : "暂无设备")),
                 WifiMetric(label: "活跃频段",
                            value: liveBands.isEmpty
                                ? "已关闭"
                                : liveBands.map { wifiShortBand($0.band) }.joined(separator: " + "),
-                           sub: offBandNames.isEmpty ? "全部广播中" : "\(offBandNames.joined(separator: "/")) 已关"),
-                // iOS 的采集里没有 `country`（官方那格是「功率 · 地区」），
-                // 这里报「功率 · 制式」——不编一个读不到的地区出来。
-                // 取「真正在广播并且有设备在连」的那一段：以前固定拿 `bands.first`
-                // （排序后是 2.4G），2.4G 关着的时候这格报的就是关掉那段的功率。
-                WifiMetric(label: "功率 · 制式",
+                           sub: offBandNames.isEmpty ? "全频段已开启" : "\(offBandNames.joined(separator: "/")) 已关"),
+                WifiMetric(label: "峰值频宽",
+                           value: maxWidthText,
+                           sub: powerBand.map { wifiStandard($0) } ?? "—"),
+                WifiMetric(label: "发射功率",
                            value: powerBand?.powerLabel ?? "最大",
-                           sub: powerBand.map { wifiStandard($0) } ?? "—")
+                           sub: powerBand.map { "\(wifiShortBand($0.band)) 参考" } ?? "—")
             ])
-            .padding(.top, 8)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
     }
 
-    private func envelopeRow(_ band: WifiBandInfo) -> some View {
+    private func spectrumTrackRow(_ band: WifiBandInfo) -> some View {
         let on = band.ssidOn && !band.radioOff
-        return VStack(spacing: 3) {
+        return VStack(spacing: 4) {
             HStack(spacing: 6) {
                 Text(envelopeLabel(band))
-                    .font(.system(size: 10.5, weight: on ? .semibold : .medium))
-                    .foregroundStyle(on ? WifiPalette.ink : Color.secondary)
+                    .font(.system(size: 11.5, weight: on ? .semibold : .medium))
+                    .foregroundStyle(on ? Color.primary : Color.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
                 Text(envelopeStatus(band, on: on))
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(isRepeaterLocked(band) && on
-                                     ? amber : Color.secondary.opacity(on ? 1 : 0.62))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isRepeaterLocked(band) && on ? amber : Color.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
             }
 
-            BandEnvelope(center: envelopeCenter(band),
-                         half: envelopeHalf(band),
-                         tint: WifiPalette.accent,
-                         live: on)
-                .frame(height: 22)
+            WifiSpectrumWaveTrack(center: envelopeCenter(band),
+                                  half: envelopeHalf(band),
+                                  tint: WifiPalette.accent,
+                                  live: on)
+                .frame(height: 36)
         }
     }
 
-    /// 频谱行右侧那句：中继锁住时要说明「为什么这台数不会变」。
     private func envelopeStatus(_ band: WifiBandInfo, on: Bool) -> String {
         if on, isRepeaterLocked(band) { return "中继锁定 · \(band.clients) 台" }
-        return on ? "\(band.clients) 台" : "已关闭 · 0 台"
+        return on ? "\(band.clients) 台" : "已关闭"
     }
 
-    /// `2.4G · 自动 · CH 6 · 40MHz`。
-    ///
-    /// 「自动」和落点是两件事：官方行里钉住信道写 `CH 6`，自动时写 `自动`，
-    /// 但自动也必须把实测落点带出来，否则用户以为信道没定。
     private func envelopeLabel(_ band: WifiBandInfo) -> String {
         var parts: [String] = [wifiShortBand(band.band)]
         let pinned = band.channelMode.isEmpty || band.channelMode == "auto"
@@ -714,18 +693,16 @@ struct WifiMainPage: View {
         return parts.joined(separator: " · ")
     }
 
-    /// 频宽越宽，梯形越宽（半宽占整幅的比例）。
     private func envelopeHalf(_ band: WifiBandInfo) -> CGFloat {
         switch band.width {
-        case "160": return 0.20
-        case "80": return 0.145
-        case "40": return 0.105
-        case "20": return 0.075
-        default: return 0.09
+        case "160": return 0.22
+        case "80": return 0.16
+        case "40": return 0.11
+        case "20": return 0.08
+        default: return 0.10
         }
     }
 
-    /// 梯形摆在哪：按信道在这一频段可选信道里的位置算，`auto` 时用实测落点。
     private func envelopeCenter(_ band: WifiBandInfo) -> CGFloat {
         let options = band.channelOptions
         guard !options.isEmpty, band.channel > 0,
@@ -733,90 +710,233 @@ struct WifiMainPage: View {
         return (CGFloat(index) + 0.5) / CGFloat(options.count)
     }
 
-    // MARK: 主网络
+    // MARK: 单频段融合控制卡
 
-    private var mainCard: some View {
-        WifiCard(title: "主网络",
-                icon: "wifi",
-                trailing: "分频段独立设置") {
-            VStack(spacing: 0) {
-                ForEach(Array(bands.enumerated()), id: \.element.id) { index, band in
-                    if index > 0 { CardRule() }
-                    mainRow(band)
-                    // 密码行跟着频段走（参考也是每段一行，缩进 55 对齐 SSID），
-                    // 不再整组挤在卡片末尾——那样根本分不清是哪一段的密码。
-                    if let key = keyFor(band), !key.isEmpty {
-                        WifiKeyRow(key: key,
-                                   revealed: revealed.contains(band.id),
-                                   indent: 55,
-                                   tint: WifiPalette.ink,
-                                   onReveal: { toggleReveal(band.id) },
-                                   onCopy: { copy(key, label: band.ssid) },
-                                   onShare: {
-                                       qrTarget = WifiQrPayload(ssid: band.ssid,
-                                                                key: key,
-                                                                security: band.securityLabel,
-                                                                hidden: band.hidden,
-                                                                bandLabel: band.bandName)
-                                   })
+    private func bandCard(_ band: WifiBandInfo) -> some View {
+        let on = band.ssidOn && !band.radioOff
+        let locked = isRepeaterLocked(band)
+        let key = keyFor(band)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            // 1. 头部：频段徽章 + SSID/精简状态 + 开关
+            HStack(spacing: 12) {
+                bandBadge(band, on: on)
+
+                Button {
+                    if band.editable { editingBand = band }
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(band.ssid.isEmpty ? "未命名" : band.ssid)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(on ? Color.primary : Color.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        HStack(spacing: 0) {
+                            Text(bandMetaLine(band, on: on))
+                                .foregroundStyle(.secondary)
+                            if locked {
+                                Text(" · 中继锁定")
+                                    .foregroundStyle(amber)
+                            }
+                        }
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!band.editable)
+
+                bandSwitch(band)
+            }
+
+            // 2. 射频参数条（无边框微填充，整块可点进无线配置）
+            Button {
+                editingRadio = band
+            } label: {
+                HStack(spacing: 0) {
+                    radioSpecCell(label: "信道",
+                                  value: band.channelSettingLabel,
+                                  locked: locked)
+                    radioSpecCell(label: "频宽",
+                                  value: band.width.isEmpty ? "—" : "\(band.width) MHz",
+                                  locked: false)
+                    radioSpecCell(label: "发射功率",
+                                  value: band.powerLabel,
+                                  locked: false)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 4)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(dark ? Color.white.opacity(0.05) : Color.primary.opacity(0.035))
+                }
+                .cardTapShape(radius: 13)
+            }
+            .buttonStyle(.plain)
+            .disabled(!band.editable)
+
+            CardRule()
+
+            // 3. 底部：密码与快捷圆形操作钮
+            if let key, !key.isEmpty {
+                let shown = revealed.contains(band.id)
+                let copied = copiedIDs.contains(band.id)
+                HStack(spacing: 8) {
+                    Button {
+                        toggleReveal(band.id)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                            Text(shown ? key : wifiMaskedKey(key))
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .foregroundStyle(shown ? Color.primary : Color.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 6) {
+                        circleActionButton(icon: shown ? "eye.slash" : "eye",
+                                           label: shown ? "隐藏密码" : "显示密码") {
+                            toggleReveal(band.id)
+                        }
+                        circleActionButton(icon: copied ? "checkmark" : "doc.on.doc",
+                                           tint: copied ? WifiPalette.liveInk : .secondary,
+                                           label: "复制密码") {
+                            copyWithFeedback(key, id: band.id, label: band.ssid)
+                        }
+                        circleActionButton(icon: "qrcode", label: "Wi-Fi 二维码") {
+                            qrTarget = WifiQrPayload(ssid: band.ssid,
+                                                     key: key,
+                                                     security: band.securityLabel,
+                                                     hidden: band.hidden,
+                                                     bandLabel: band.bandName)
+                        }
+                        if band.editable {
+                            circleActionButton(icon: "square.and.pencil", label: "编辑网络") {
+                                editingBand = band
+                            }
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text(on ? "开放网络 · 未设置密码" : "频段当前未开启广播")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    if band.editable {
+                        Button {
+                            editingBand = band
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("编辑网络")
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
     }
 
-    /// 这一频段要显示的密码：成员自己的 `key`，没取到就退回整组的。
+    private func bandBadge(_ band: WifiBandInfo, on: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        return ZStack {
+            shape.fill(on
+                       ? WifiPalette.accent.opacity(dark ? 0.18 : 0.10)
+                       : Color.primary.opacity(dark ? 0.06 : 0.045))
+            shape.strokeBorder(on
+                               ? WifiPalette.accent.opacity(dark ? 0.30 : 0.22)
+                               : Color.primary.opacity(dark ? 0.12 : 0.08),
+                               lineWidth: 0.7)
+            Text(wifiShortBand(band.band))
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(on ? WifiPalette.ink : Color.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(width: 42, height: 42)
+    }
+
+    private func bandMetaLine(_ band: WifiBandInfo, on: Bool) -> String {
+        if on {
+            let stateText = band.hidden ? "已隐藏" : "广播中"
+            return "\(band.clients) 台在线 · \(band.securityLabel) · \(stateText)"
+        }
+        return "\(band.radioOff ? "射频已关" : "已关闭") · \(band.securityLabel)"
+    }
+
+    private func radioSpecCell(label: String, value: String, locked: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+            HStack(spacing: 3) {
+                Text(value)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(locked ? amber : Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if locked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(amber)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func circleActionButton(icon: String,
+                                    tint: Color = .secondary,
+                                    label: String,
+                                    action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 30, height: 30)
+                .background(Color.primary.opacity(dark ? 0.09 : 0.05), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
     private func keyFor(_ band: WifiBandInfo) -> String? {
         guard band.ssidOn, !band.radioOff else { return nil }
         guard WifiSecurity.match(band.encryption)?.needsKey ?? true else { return nil }
         if !band.key.isEmpty { return band.key }
         if let group = mainGroup, group.needsKey, !group.key.isEmpty { return group.key }
         return nil
-    }
-
-    private func mainRow(_ band: WifiBandInfo) -> some View {
-        let on = band.ssidOn && !band.radioOff
-        return HStack(spacing: 11) {
-            WifiBandTag(text: wifiShortBand(band.band), on: on)
-
-            Button {
-                // 只改这一段（官方也是「仅修改 X GHz，不影响其他频段」）。
-                // 以前点这里打开的是整组编辑页，改 2.4G 的名字会把 5G 一起改掉。
-                if band.editable { editingBand = band }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(band.ssid.isEmpty ? "未命名" : band.ssid)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(on ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    HStack(spacing: 5) {
-                        if on {
-                            WifiChip(text: band.hidden ? "隐藏" : "显示",
-                                     tint: WifiPalette.accent,
-                                     ink: WifiPalette.ink)
-                        } else {
-                            WifiChip(text: band.radioOff ? "射频已关" : "已关闭")
-                        }
-                        WifiChip(text: band.securityLabel)
-                        let channelTag = band.channel > 0
-                            ? "\(band.channel)"
-                            : band.channelMode
-                        if !channelTag.isEmpty, channelTag != "auto" {
-                            WifiChip(text: "信道 \(channelTag)")
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!band.editable)
-
-            bandSwitch(band)
-        }
-        .padding(.vertical, 6.5)
     }
 
     private func bandSwitch(_ band: WifiBandInfo) -> some View {
@@ -836,75 +956,24 @@ struct WifiMainPage: View {
         .frame(width: 51)
     }
 
-    // MARK: 无线配置
-
-    /// 信道 / 频宽 / 发射功率挂在 radio 段上，这一频段的**所有**网络共用一份，
-    /// 所以单独一张卡，不跟某个 SSID 走。
-    private var radioCard: some View {
-        WifiCard(title: "无线配置",
-                icon: "slider.horizontal.3",
-                trailing: "同频段共用") {
-            VStack(spacing: 0) {
-                ForEach(Array(bands.enumerated()), id: \.element.id) { index, band in
-                    if index > 0 { CardRule() }
-                    radioRow(band)
-                }
-            }
-        }
-    }
-
-    private func radioRow(_ band: WifiBandInfo) -> some View {
-        let on = band.ssidOn && !band.radioOff
-        return Button {
-            editingRadio = band
-        } label: {
-            HStack(spacing: 11) {
-                WifiBandTag(text: wifiShortBand(band.band), on: on)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(band.channelSettingLabel) · \(band.width.isEmpty ? "—" : band.width + "MHz")")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(on ? Color.primary : Color.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-
-                    Text(isRepeaterLocked(band)
-                         ? "中继已锁定信道与频宽 · 功率 \(band.powerLabel)"
-                         : "\(wifiStandard(band)) · 功率 \(band.powerLabel)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(isRepeaterLocked(band) ? amber : Color.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-
-                Spacer(minLength: 0)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.vertical, 6.5)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!band.editable)
-    }
-
-    // MARK: 写
+    // MARK: 写操作与交互状态
 
     private func toggleReveal(_ id: String) {
         if revealed.contains(id) { revealed.remove(id) } else { revealed.insert(id) }
     }
 
-    private func copy(_ key: String, label: String) {
+    private func copyWithFeedback(_ key: String, id: String, label: String) {
         UIPasteboard.general.string = key
         model.notice = Notice(kind: .ok, title: "密码已复制", detail: label)
+        copiedIDs.insert(id)
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            copiedIDs.remove(id)
+        }
     }
 
     private func setBand(_ band: WifiBandInfo, on: Bool) {
         guard !busyBands.contains(band.id) else { return }
-        // 关掉最后一个还在广播的频段 = 手机立刻掉线、也没法再连回来打开它。
         if !on, liveBands.count <= 1 {
             onConfirmClose(band)
             return
@@ -917,9 +986,6 @@ struct WifiMainPage: View {
         busyBands.insert(band.id)
         errorText = nil
         Task {
-            // 只改这一条 `wifi-iface`。以前是把整组的 `disabled` 全部重写一遍，
-            // 其中「radio 关着、SSID 还开着」的频段会被算成开，顺手又给写回 0，
-            // 于是用户切 A 频段，B 频段的射频也跟着被拉起来。
             let problem = await model.setBandEnabled(band, on)
             busyBands.remove(band.id)
             if let problem {
@@ -932,65 +998,113 @@ struct WifiMainPage: View {
     }
 }
 
-// MARK: - 频段包络
+// MARK: - 平滑高斯频谱波峰
 
-/// 一段频谱包络：梯形块，宽度就是这一频段的频宽。
-///
-/// 不用一根根细柱子的频宽图（用户 2026-11-26 明确否过那种画法）——这里只有一块，
-/// 宽窄一眼就能比。关掉的频段画成灰虚线。
-struct BandEnvelope: View {
-    /// 中心位置（0…1，占整幅宽的比例）。
+/// 无边框平滑高斯钟形频谱曲线：宽窄真实反映频宽，水平位置映射当前信道。
+struct WifiSpectrumWaveTrack: View {
     let center: CGFloat
-    /// 半宽（0…1）。
     let half: CGFloat
     let tint: Color
     let live: Bool
 
     var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            let height = geo.size.height
-            let safeHalf = min(max(half, 0.02), 0.48)
-            let cx = min(max(center, safeHalf), 1 - safeHalf) * width
-            let bottom = height - 1
-            let topInset = safeHalf * width * 0.34
-            let halfWidth = safeHalf * width
+        Canvas { ctx, size in
+            let width = size.width
+            let height = size.height
+            let bottom = height - 2
+            let peakTop: CGFloat = 5
 
-            let shape = Path { path in
-                path.move(to: CGPoint(x: cx - halfWidth, y: bottom))
-                path.addLine(to: CGPoint(x: cx - topInset, y: 2))
-                path.addLine(to: CGPoint(x: cx + topInset, y: 2))
-                path.addLine(to: CGPoint(x: cx + halfWidth, y: bottom))
-                path.closeSubpath()
-            }
+            // 极淡参考基线
+            var basePath = Path()
+            basePath.move(to: CGPoint(x: 0, y: bottom))
+            basePath.addLine(to: CGPoint(x: width, y: bottom))
+            ctx.stroke(basePath,
+                       with: .color(Color.primary.opacity(live ? 0.10 : 0.06)),
+                       style: StrokeStyle(lineWidth: 0.8))
 
-            ZStack(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.10))
-                    .frame(height: 1)
+            let safeHalf = min(max(half, 0.05), 0.34)
+            let cxRatio = min(max(center, safeHalf * 0.85), 1 - safeHalf * 0.85)
+            let sigma = safeHalf * 0.56
 
-                if live {
-                    shape.fill(
-                        LinearGradient(colors: [tint.opacity(0.28), tint.opacity(0.02)],
-                                       startPoint: .top,
-                                       endPoint: .bottom)
-                    )
-                    shape.stroke(tint,
-                                 style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-                } else {
-                    shape.stroke(Color.secondary.opacity(0.35),
-                                 style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+            if live {
+                let steps = 64
+                var wavePath = Path()
+                var fillPath = Path()
+                fillPath.move(to: CGPoint(x: 0, y: bottom))
+
+                for step in 0...steps {
+                    let t = CGFloat(step) / CGFloat(steps)
+                    let dist = (t - cxRatio) / sigma
+                    let amp = exp(-dist * dist * 1.8)
+                    let x = t * width
+                    let y = bottom - (bottom - peakTop) * amp
+                    if step == 0 {
+                        wavePath.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        wavePath.addLine(to: CGPoint(x: x, y: y))
+                    }
+                    fillPath.addLine(to: CGPoint(x: x, y: y))
                 }
+                fillPath.addLine(to: CGPoint(x: width, y: bottom))
+                fillPath.closeSubpath()
+
+                ctx.fill(
+                    fillPath,
+                    with: .linearGradient(
+                        Gradient(colors: [tint.opacity(0.30), tint.opacity(0.01)]),
+                        startPoint: CGPoint(x: 0, y: peakTop),
+                        endPoint: CGPoint(x: 0, y: bottom)
+                    )
+                )
+                ctx.stroke(
+                    wavePath,
+                    with: .color(tint),
+                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+                )
+
+                // 波峰顶点微光指示圆点
+                let cx = cxRatio * width
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: cx - 4.5, y: peakTop - 4.5, width: 9, height: 9)),
+                    with: .color(tint.opacity(0.24))
+                )
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: cx - 2.5, y: peakTop - 2.5, width: 5, height: 5)),
+                    with: .color(tint)
+                )
+            } else {
+                // 未广播时画一条贴近基线的微弱虚线波峰，表明配置存在但未发射
+                let steps = 48
+                let lowHeight: CGFloat = 7
+                var offPath = Path()
+                for step in 0...steps {
+                    let t = CGFloat(step) / CGFloat(steps)
+                    let dist = (t - cxRatio) / sigma
+                    let amp = exp(-dist * dist * 1.8)
+                    let x = t * width
+                    let y = bottom - lowHeight * amp
+                    if step == 0 {
+                        offPath.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        offPath.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
+                ctx.stroke(
+                    offPath,
+                    with: .color(Color.secondary.opacity(0.32)),
+                    style: StrokeStyle(lineWidth: 1.1, dash: [4, 3])
+                )
             }
         }
     }
 }
 
-// MARK: - 访客 / IoT / 多链路
+// MARK: - 附加网络页（访客 / IoT / 多链路）
 
-/// 一页一类附加网络：上方专属示意图 + 三格读数，下方网络本身那一张卡。
+/// 一页一类附加网络：上方无边框现代矢量英雄卡 + 下方融合控制卡。
 struct WifiSidePage: View {
     @Environment(AppModel.self) private var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
     let kind: WifiNetGroup.Kind
     @Binding var busy: Bool
@@ -1001,12 +1115,12 @@ struct WifiSidePage: View {
     @State private var creating = false
     @State private var qrTarget: WifiQrPayload?
     @State private var revealed = false
+    @State private var copied = false
     @State private var errorText: String?
 
+    private var dark: Bool { colorScheme == .dark }
     private var info: NetworkInfo { model.network }
     private var group: WifiNetGroup? { info.wifiGroups.first { $0.kind == kind } }
-    /// 已经创建过（不是「固件预置了模板段」）。删除后要回到「＋ 添加」，
-    /// 所以不能只看 `members` 在不在。
     private var hasNet: Bool { group?.isCreated == true }
     private var isOn: Bool { group?.isOn ?? false }
 
@@ -1049,75 +1163,67 @@ struct WifiSidePage: View {
         }
     }
 
-    // MARK: 图卡
+    // MARK: 现代矢量英雄卡
 
     private var vizCard: some View {
         WifiCard(title: vizTitle, icon: vizIcon, tint: tint,
-                pill: WifiPill(text: vizPillText, tone: pillTone)) {
-            // 图盒（圆角 13、清透微雾、内衬 10×10）——随壁纸透明度同步变透。
-            viz
-                .padding(.horizontal, 10)
-                .padding(.vertical, 10)
-                .modifier(WifiVizSurface(tint: tint))
+                 pill: WifiPill(text: vizPillText, tone: pillTone)) {
+            VStack(spacing: 12) {
+                heroViz
+                    .padding(.vertical, 4)
 
-            CardRule()
-                .padding(.top, 10)
+                CardRule()
 
-            WifiMetrics(items: metrics)
-                .padding(.top, 8)
+                WifiMetrics(items: metrics)
+            }
         }
     }
 
     private var vizTitle: String {
         switch kind {
-        case .guest: return "访客网络隔离架构"
-        case .iot: return "IoT 覆盖与在线设备"
-        default: return "Wi-Fi 7 多链路操作 (MLO)"
+        case .guest: return "访客网络隔离"
+        case .iot: return "IoT 专属覆盖"
+        default: return "Wi-Fi 7 多链路聚合"
         }
     }
 
     private var vizIcon: String {
         switch kind {
-        case .guest: return "person.2"
+        case .guest: return "person.2.fill"
         case .iot: return "dot.radiowaves.left.and.right"
-        default: return "square.stack.3d.up"
+        default: return "square.stack.3d.up.fill"
         }
     }
 
     private var vizPillText: String {
-        guard let group, hasNet else { return "未创建" }
+        guard hasNet else { return "未创建" }
         guard isOn else { return "已关闭" }
         if kind == .iot {
             return liveBandShort.isEmpty ? "广播中" : liveBandShort + " 广播中"
         }
-        return "已开启"
+        return "广播中"
     }
 
     @ViewBuilder
-    private var viz: some View {
+    private var heroViz: some View {
         switch kind {
         case .guest:
-            GuestViz(isOn: isOn,
-                     created: hasNet,
-                     clients: group?.clients ?? 0,
-                     // 传「真在广播」的那几段（`liveBandShort`），不是 `onBandShort`：
-                     // 后者只看 SSID 开关，射频被关掉也算进来，读数会写「2.4G · 5G」，
-                     // 实际只有 5G 有信号。
-                     bands: liveBandShort,
-                     supported: supportedBands)
+            GuestIsolationHero(isOn: isOn,
+                               created: hasNet,
+                               clients: group?.clients ?? 0,
+                               bands: liveBandShort,
+                               supported: supportedBands)
         case .iot:
-            IotViz(isOn: isOn,
-                   clients: iotOnlineCount,
-                   bandTag: iotBandTag,
-                   sample: iotClients.first)
+            IotCoverageHero(isOn: isOn,
+                            clients: iotOnlineCount,
+                            bandTag: iotBandTag,
+                            onlineDevices: iotClients)
         default:
-            MloViz(isOn: isOn,
-                   model: model.routerInfo.model)
+            MloAggregateHero(isOn: isOn,
+                             model: model.routerInfo.model)
         }
     }
 
-    /// 创建页要勾的频段（原始代号 `2.4` / `5` / `6`）。有模板成员就按成员的，
-    /// 没建过就退回路由器报告的频段。
     private var createBands: [String] {
         let list = (group?.members.isEmpty == false ? group!.members : info.bands)
         var unique: [String] = []
@@ -1127,7 +1233,6 @@ struct WifiSidePage: View {
         return unique
     }
 
-    /// 这一组支持的频段（`2.4G / 5G`），没成员就退回全部频段的短名。
     private var supportedBands: String {
         let list = (group?.members.isEmpty == false ? group!.members : info.bands)
         var unique: [String] = []
@@ -1138,12 +1243,6 @@ struct WifiSidePage: View {
         return unique.isEmpty ? "2.4G / 5G" : unique.joined(separator: " / ")
     }
 
-    /// IoT 组里在线的那几台。
-    ///
-    /// 归属有两条线，任一对上就算：`dev`（`ra3` 这种 VAP 名，旧固件才有）
-    /// 与 `netTag`（`gl-clients` 的 `iface` 后缀 `_Iot`，这台固件只有这条）。
-    /// 以前只按 `dev` 比，而这台机器的 `gl-clients list` 里根本没有 `dev`，
-    /// 于是「在线设备」永远 0 台、图里一直写「等待 IoT 设备接入」。
     private var iotClients: [NetClient] {
         guard let group else { return [] }
         let ifnames = Set(group.members.map(\.ifname).filter { !$0.isEmpty })
@@ -1154,16 +1253,12 @@ struct WifiSidePage: View {
         }
     }
 
-    /// IoT 在线台数：优先数这一组各网口的关联终端（`iw station dump`，和路由器后台同源），
-    /// 读不到关联表时才退回上面那份名单。
     private var iotOnlineCount: Int {
         guard let group else { return 0 }
         let exact = group.members.reduce(0) { $0 + $1.clients }
         return exact > 0 ? exact : iotClients.count
     }
 
-    /// IoT 共用信道：优先这一组的 2.4G，其次主网 2.4G，再其次组内任一段。
-    /// 以前写的是「第一个不是 5G 的成员」——有 6G 时会报成 6G 的信道。
     private var iotSharedChannel: String {
         let members = group?.members ?? []
         if let two = members.first(where: { $0.band == "2.4" }), two.channel > 0 {
@@ -1178,10 +1273,6 @@ struct WifiSidePage: View {
         return "自动"
     }
 
-    /// 真正在广播的频段串（`ssidOn` 且 radio 没关）。
-    ///
-    /// `WifiNetGroup.onBandShort` 只看 `ssidOn`：radio 被关掉的频段它也算进来。
-    /// 读数与状态胶囊用这个，否则界面说「2.4G · 5G 开着」，实际只有 2.4G 有信号。
     private var liveBandShort: String {
         guard let group else { return "" }
         var names: [String] = []
@@ -1192,15 +1283,11 @@ struct WifiSidePage: View {
         return names.joined(separator: " · ")
     }
 
-    /// IoT 正在广播的那个频段短名，没在广播就写 IoT。
     private var iotBandTag: String {
-        // 用 `liveBandShort`（SSID 开着 **且** 射频没关）；`onBandShort` 只看 SSID，
-        // 射频关掉时会把一个没信号的频段写到图里。
         if !liveBandShort.isEmpty { return liveBandShort }
         return info.bands.first { $0.band == "2.4" }.map { wifiShortBand($0.band) } ?? "2.4G"
     }
 
-    /// 未创建时那三格读数（参考里每个页的首卡都有这样一组「还没建」的说明）。
     private var emptyMetrics: [WifiMetric] {
         switch kind {
         case .guest:
@@ -1213,8 +1300,8 @@ struct WifiSidePage: View {
                     WifiMetric(label: "加密兼容", value: "WPA2 优先")]
         default:
             return [WifiMetric(label: "当前状态", value: "未创建"),
-                    WifiMetric(label: "可聚合频段", value: "2.4G + 5G"),
-                    WifiMetric(label: "推荐安全性", value: "WPA3")]
+                    WifiMetric(label: "聚合频段", value: "2.4G + 5G"),
+                    WifiMetric(label: "推荐安全", value: "WPA3")]
         }
     }
 
@@ -1237,7 +1324,7 @@ struct WifiSidePage: View {
         }
     }
 
-    // MARK: 网络卡
+    // MARK: 融合控制卡
 
     private var networkCard: some View {
         WifiCard(title: cardTitle, icon: KindIcon.symbol(kind), tint: tint) {
@@ -1249,7 +1336,6 @@ struct WifiSidePage: View {
         }
     }
 
-    /// IoT 已建时标题带频段（`IoT 网络 · 2.4GHz`），其余就是组名。
     private var cardTitle: String {
         guard kind == .iot, let group, !group.members.isEmpty else {
             return kind == .mlo ? "多链路操作 (MLO)" : kind.title
@@ -1263,7 +1349,6 @@ struct WifiSidePage: View {
         return "IoT 网络 · " + (bands.isEmpty ? "2.4GHz" : bands)
     }
 
-    /// 未创建：提示条 + 三行说明 + 实底主按钮（参考就是这么三件，不是一行「新建」）。
     @ViewBuilder
     private var emptyContent: some View {
         VStack(spacing: 0) {
@@ -1310,9 +1395,9 @@ struct WifiSidePage: View {
 
     private var tipText: String {
         switch kind {
-        case .guest: return "为访客提供专属网络，确保便捷安全的互联网接入。"
-        case .iot: return "为 IoT 设备提供专属网络，建议将 IoT 设备连接到 2.4 GHz 频段以确保最佳兼容性。"
-        default: return "Wi-Fi 7 客户端推荐连接 MLO Wi-Fi，通过多频段连接可以大大提高网络传输速率和可靠性。"
+        case .guest: return "为访客提供专属网络，自动隔离主网设备以保障家庭隐私。"
+        case .iot: return "为智能家居提供专属 2.4 GHz 频段与兼容性更佳的安全参数。"
+        default: return "Wi-Fi 7 客户端同时聚合双频信号，大幅提升速率与抗干扰能力。"
         }
     }
 
@@ -1324,111 +1409,208 @@ struct WifiSidePage: View {
         }
     }
 
-    /// 已创建：SSID 行 + 密码行 + 说明行 + 软按钮。
     @ViewBuilder
     private func createdContent(_ group: WifiNetGroup) -> some View {
-        VStack(spacing: 0) {
-            ssidRow(group)
+        VStack(alignment: .leading, spacing: 12) {
+            // 1. 头部：专属图标徽章 + SSID/精简信息 + 开关
+            HStack(spacing: 12) {
+                groupBadge(on: group.isOn)
 
+                Button {
+                    if group.editable { editingGroup = group }
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(group.ssid.isEmpty ? "未命名" : group.ssid)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(group.isOn ? Color.primary : Color.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Text("\(group.clients) 台在线 · \(group.securityLabel) · \(group.hidden ? "已隐藏" : (group.isOn ? "广播中" : "已关闭"))")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!group.editable)
+
+                if busy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 51, height: 31)
+                } else {
+                    Toggle("", isOn: Binding(get: { group.isOn }, set: { setGroup($0) }))
+                        .labelsHidden()
+                        .blueSwitch()
+                        .disabled(!group.editable)
+                        .frame(width: 51)
+                }
+            }
+
+            // 2. 属性微底条（无硬框，统一规整）
+            HStack(spacing: 0) {
+                sideSpecCell(label: kind == .mlo ? "聚合频段" : "开启频段",
+                             value: liveBandShort.isEmpty ? (kind == .iot ? iotBandTag : "未开启") : liveBandShort)
+                sideSpecCell(label: "随机 BSSID",
+                             value: group.randomBSSID ? "已开启" : "未开启")
+                sideSpecCell(label: "加密标准",
+                             value: group.securityLabel)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(dark ? Color.white.opacity(0.05) : Color.primary.opacity(0.035))
+            }
+
+            // 3. 密码与快捷圆钮行
             if group.needsKey, !group.key.isEmpty {
-                WifiKeyRow(key: group.key,
-                           revealed: revealed,
-                           indent: 0,
-                           tint: ink,
-                           onReveal: { revealed.toggle() },
-                           onCopy: { copyKey(group.key, label: group.ssid) },
-                           onShare: {
-                               qrTarget = WifiQrPayload(ssid: group.ssid,
-                                                        key: group.key,
-                                                        security: group.securityLabel,
-                                                        hidden: group.hidden,
-                                                        bandLabel: kind == .mlo ? "多链路 (MLO)" : cardTitle)
-                           })
-            }
-
-            CardRule()
-
-            if kind == .iot {
-                WifiKeyValueRowCompressed(label: "随机 BSSID",
-                                          value: randomBSSIDText(group))
-            } else {
-                WifiKvRow(label: kind == .mlo ? "聚合频段" : "开启频段",
-                          value: liveBandShort.isEmpty ? "—" : liveBandShort)
                 CardRule()
-                WifiKvRow(label: "随机 BSSID", value: randomBSSIDText(group))
-            }
 
-            HStack(spacing: 9) {
-                WifiSoftButton(text: "修改",
-                               tint: tint,
-                               ink: ink,
-                               enabled: group.editable && !busy) { editingGroup = group }
-                WifiSoftButton(text: "删除",
-                               tint: danger,
-                               ink: danger,
-                               enabled: group.editable && !busy) { onConfirmDelete(group) }
-            }
-            .padding(.top, 12)
+                HStack(spacing: 8) {
+                    Button {
+                        revealed.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                            Text(revealed ? group.key : wifiMaskedKey(group.key))
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .foregroundStyle(revealed ? Color.primary : Color.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
 
-            if kind == .iot {
-                Text(tipText)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 10)
-                    .padding(.horizontal, 2)
-            }
-        }
-    }
-
-    private func randomBSSIDText(_ group: WifiNetGroup) -> String {
-        group.randomBSSID ? "已开启" : "未开启"
-    }
-
-    private func ssidRow(_ group: WifiNetGroup) -> some View {
-        HStack(spacing: 11) {
-            Button {
-                if group.editable { editingGroup = group }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(group.ssid.isEmpty ? "未命名" : group.ssid)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(group.isOn ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    HStack(spacing: 5) {
-                        WifiChip(text: group.hidden ? "隐藏" : "显示",
-                                 tint: group.isOn ? tint : nil,
-                                 ink: group.isOn ? ink : nil)
-                        WifiChip(text: group.securityLabel)
+                    HStack(spacing: 6) {
+                        sideCircleButton(icon: revealed ? "eye.slash" : "eye",
+                                         label: revealed ? "隐藏密码" : "显示密码") {
+                            revealed.toggle()
+                        }
+                        sideCircleButton(icon: copied ? "checkmark" : "doc.on.doc",
+                                         tint: copied ? WifiPalette.liveInk : .secondary,
+                                         label: "复制密码") {
+                            copyKeyWithFeedback(group.key, label: group.ssid)
+                        }
+                        sideCircleButton(icon: "qrcode", label: "Wi-Fi 二维码") {
+                            qrTarget = WifiQrPayload(ssid: group.ssid,
+                                                     key: group.key,
+                                                     security: group.securityLabel,
+                                                     hidden: group.hidden,
+                                                     bandLabel: kind == .mlo ? "多链路 (MLO)" : cardTitle)
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(!group.editable)
 
-            if busy {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 51, height: 31)
-            } else {
-                Toggle("", isOn: Binding(get: { group.isOn }, set: { setGroup($0) }))
-                    .labelsHidden()
-                    .blueSwitch()
-                    .disabled(!group.editable)
-                    .frame(width: 51)
+            // 4. 底部并排双动作按钮
+            HStack(spacing: 10) {
+                Button {
+                    editingGroup = group
+                } label: {
+                    Text("修改设置")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(group.editable && !busy ? ink : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background {
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(tint.opacity(dark ? 0.16 : 0.10))
+                        }
+                        .cardTapShape(radius: 13)
+                }
+                .buttonStyle(.plain)
+                .disabled(!group.editable || busy)
+
+                Button {
+                    onConfirmDelete(group)
+                } label: {
+                    Text("移除网络")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(group.editable && !busy ? danger : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background {
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(danger.opacity(dark ? 0.16 : 0.09))
+                        }
+                        .cardTapShape(radius: 13)
+                }
+                .buttonStyle(.plain)
+                .disabled(!group.editable || busy)
             }
+            .padding(.top, 2)
         }
-        .padding(.vertical, 4.5)
     }
 
-    // MARK: 写
+    private func groupBadge(on: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        return ZStack {
+            shape.fill(on
+                       ? tint.opacity(dark ? 0.18 : 0.10)
+                       : Color.primary.opacity(dark ? 0.06 : 0.045))
+            shape.strokeBorder(on
+                               ? tint.opacity(dark ? 0.30 : 0.22)
+                               : Color.primary.opacity(dark ? 0.12 : 0.08),
+                               lineWidth: 0.7)
+            Image(systemName: KindIcon.symbol(kind))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(on ? ink : Color.secondary)
+        }
+        .frame(width: 42, height: 42)
+    }
 
-    private func copyKey(_ key: String, label: String) {
+    private func sideSpecCell(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 12.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func sideCircleButton(icon: String,
+                                  tint: Color = .secondary,
+                                  label: String,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 30, height: 30)
+                .background(Color.primary.opacity(dark ? 0.09 : 0.05), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    // MARK: 写操作
+
+    private func copyKeyWithFeedback(_ key: String, label: String) {
         UIPasteboard.general.string = key
         model.notice = Notice(kind: .ok, title: "密码已复制", detail: label)
+        copied = true
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            copied = false
+        }
     }
 
     private func setGroup(_ on: Bool) {
@@ -1436,9 +1618,6 @@ struct WifiSidePage: View {
         busy = true
         errorText = nil
         Task {
-            // 整组开 / 关交给 `setWifiGroup`：成员、`mld0`、`network.guest|iot`
-            // 与桥接接口它一起处理，还会把 `init` 摆对。以前是「重写一遍
-            // ssid / key / hidden 再带 bandOn」，多走了一条本来不需要的写入路径。
             let problem = await model.setWifiGroup(group, on: on)
             busy = false
             if let problem {
@@ -1451,294 +1630,233 @@ struct WifiSidePage: View {
     }
 }
 
-/// IoT 那一行的「随机 BSSID」值可能很长（真实 MAC），压成 13pt 也好放。
-private struct WifiKeyValueRowCompressed: View {
-    let label: String
-    let value: String
+// MARK: - 访客隔离现代英雄视觉
 
-    var body: some View {
-        HStack(spacing: 10) {
-            Text(label)
-                .font(.system(size: 14))
-                .lineLimit(1)
-            Spacer(minLength: 6)
-            Text(value)
-                .font(.system(size: 12.5))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .padding(.vertical, 9)
-    }
-}
-
-// MARK: - 访客：三节点隔离
-
-/// 访客终端 → 访问隔离 → 互联网，下面一条比例条说明「访客只占这么点」。
-///
-/// 尺寸照参考 `GuestWifiTabPage`：节点上下 8（隔离块 9）、标题 11.5 半粗、
-/// 副行 10.5 / 9.5、连线 22×4、比例条 6。
-private struct GuestViz: View {
+private struct GuestIsolationHero: View {
+    @Environment(\.colorScheme) private var colorScheme
     let isOn: Bool
     let created: Bool
     let clients: Int
     let bands: String
     let supported: String
 
+    private var dark: Bool { colorScheme == .dark }
+    private var tint: Color { WifiPalette.accent }
+
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 0) {
-                node(title: "访客终端",
-                     value: "\(clients) 台",
-                     strong: false,
-                     tint: WifiPalette.accent,
-                     ink: WifiPalette.ink,
-                     vertical: 8,
-                     radius: 10)
+        VStack(spacing: 12) {
+            HStack(spacing: 6) {
+                heroNode(icon: "person.2.fill",
+                         title: "访客终端",
+                         sub: "\(clients) 台",
+                         emphasis: false)
 
-                connector(active: isOn, tint: WifiPalette.accent)
+                flowLine(active: isOn)
 
-                node(title: "访问隔离",
-                     value: "禁止访问主网",
-                     strong: true,
-                     tint: WifiPalette.accent,
-                     ink: WifiPalette.ink,
-                     vertical: 9,
-                     radius: 11)
+                heroNode(icon: "lock.shield.fill",
+                         title: "内网隔离",
+                         sub: "禁止互访",
+                         emphasis: true)
 
-                connector(active: isOn, tint: WifiPalette.accent)
+                flowLine(active: isOn)
 
-                node(title: "互联网",
-                     value: "仅通外网",
-                     strong: false,
-                     tint: WifiPalette.accent,
-                     ink: WifiPalette.ink,
-                     vertical: 8,
-                     radius: 10)
+                heroNode(icon: "globe",
+                         title: "互联网",
+                         sub: "仅通外网",
+                         emphasis: false)
             }
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.10))
-                    if barFraction > 0 {
-                        Capsule()
-                            .fill(WifiPalette.accent)
-                            .frame(width: max(geo.size.width * barFraction, 8))
-                    }
-                }
-            }
-            .frame(height: 6)
+            .padding(.horizontal, 4)
 
             Text(caption)
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isOn ? WifiPalette.ink : Color.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(
+                    (isOn ? tint : Color.primary).opacity(dark ? 0.14 : 0.06),
+                    in: Capsule()
+                )
         }
-    }
-
-    /// 参考的算法：有人就按「几台 / 6」给比例（0.25…1），空了给 0.18，没建就是 0。
-    private var barFraction: CGFloat {
-        guard created else { return 0 }
-        guard isOn else { return 0 }
-        if clients > 0 {
-            return min(max(CGFloat(clients) / 6, 0.25), 1)
-        }
-        return 0.18
     }
 
     private var caption: String {
         if !created {
-            return "尚未启用访客网络 · 支持 " + supported
+            return "尚未启用访客网络 · 支持 \(supported)"
         }
         if isOn {
-            return "访客已与内网隔离 · 开启频段 " + (bands.isEmpty ? "已开" : bands)
+            return "访客与家庭内网完全隔离 · 频段 \(bands.isEmpty ? "已开启" : bands)"
         }
-        return "访客网络已创建（当前暂停广播）"
+        return "访客网络已创建 · 当前暂停广播"
     }
 
-    private func node(title: String,
-                      value: String,
-                      strong: Bool,
-                      tint: Color,
-                      ink: Color,
-                      vertical: CGFloat,
-                      radius: CGFloat) -> some View {
-        VStack(spacing: 2) {
-            Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(strong ? ink : (isOn ? Color.primary : Color.secondary))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text(value)
-                .font(.system(size: strong ? 9.5 : 10.5))
-                .foregroundStyle(strong ? ink.opacity(0.85) : (isOn ? tint : Color.secondary.opacity(0.7)))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, vertical)
-        .background {
-            if strong {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(isOn ? tint.opacity(0.12) : Color.primary.opacity(0.06))
-            } else {
-                AdaptiveFill(shape: RoundedRectangle(cornerRadius: radius, style: .continuous),
-                             color: Color(.secondarySystemGroupedBackground))
+    private func heroNode(icon: String, title: String, sub: String, emphasis: Bool) -> some View {
+        let size: CGFloat = emphasis ? 52 : 44
+        return VStack(spacing: 5) {
+            ZStack {
+                Circle()
+                    .fill(emphasis
+                          ? tint.opacity(isOn ? (dark ? 0.24 : 0.15) : 0.07)
+                          : Color.primary.opacity(dark ? 0.08 : 0.05))
+                if emphasis && isOn {
+                    Circle()
+                        .strokeBorder(tint.opacity(0.42), lineWidth: 1)
+                }
+                Image(systemName: icon)
+                    .font(.system(size: emphasis ? 20 : 17, weight: .semibold))
+                    .foregroundStyle(emphasis
+                                     ? (isOn ? WifiPalette.ink : Color.secondary)
+                                     : (isOn ? tint : Color.secondary))
+            }
+            .frame(width: size, height: size)
+
+            VStack(spacing: 1) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(isOn ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                Text(sub)
+                    .font(.system(size: 10))
+                    .foregroundStyle(emphasis && isOn ? WifiPalette.ink : Color.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
             }
         }
-        .overlay {
-            AdaptiveBorder(shape: RoundedRectangle(cornerRadius: radius, style: .continuous),
-                           color: isOn ? tint : Color.primary,
-                           width: 0.75,
-                           strength: isOn ? (strong ? 0.42 : 0.28) : 0.18)
-        }
+        .frame(maxWidth: .infinity)
     }
 
-    private func connector(active: Bool, tint: Color) -> some View {
+    private func flowLine(active: Bool) -> some View {
         GeometryReader { geo in
             Path { path in
                 let y = geo.size.height / 2
                 path.move(to: CGPoint(x: 0, y: y))
                 path.addLine(to: CGPoint(x: geo.size.width, y: y))
             }
-            .stroke(active ? tint : Color.secondary.opacity(0.35),
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round,
-                                       dash: active ? [] : [2.5, 2.5]))
+            .stroke(
+                active ? tint.opacity(0.75) : Color.secondary.opacity(0.30),
+                style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: active ? [] : [3, 3])
+            )
         }
-        .frame(width: 22, height: 4)
+        .frame(width: 26, height: 12)
+        .padding(.bottom, 22)
     }
 }
 
-// MARK: - IoT：穿墙波纹 + 在线设备
+// MARK: - IoT 径向波纹与设备视觉
 
-/// 左侧三层波纹 + 连线，右侧真实在线设备卡（参考 `IotWifiTabPage`）。
-private struct IotViz: View {
+private struct IotCoverageHero: View {
+    @Environment(\.colorScheme) private var colorScheme
     let isOn: Bool
     let clients: Int
     let bandTag: String
-    let sample: NetClient?
+    let onlineDevices: [NetClient]
+
+    private var dark: Bool { colorScheme == .dark }
+    private var tint: Color { WifiPalette.iot }
+    private var ink: Color { WifiPalette.iotInk }
 
     var body: some View {
-        HStack(spacing: 4) {
-            ZStack(alignment: .leading) {
-                IotRipples(tint: isOn ? WifiPalette.iot : Color.secondary,
-                           active: isOn)
+        HStack(spacing: 14) {
+            ZStack {
+                IotSignalWave(tint: isOn ? tint : Color.secondary, active: isOn)
                 Text(isOn ? bandTag : "IoT")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(isOn ? WifiPalette.iotInk : Color.secondary)
-                    .frame(width: 36)
-                    .padding(.leading, 26)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(isOn ? ink : Color.secondary)
             }
-            .frame(width: 114, height: 84)
+            .frame(width: 88, height: 84)
 
-            VStack(alignment: .leading, spacing: 4) {
-                if let sample {
+            VStack(alignment: .leading, spacing: 6) {
+                if onlineDevices.isEmpty {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(WifiPalette.live)
-                            .frame(width: 7, height: 7)
-                        Text(sample.displayName)
-                            .font(.system(size: 12, weight: .semibold))
+                            .fill(isOn ? tint : Color.secondary.opacity(0.45))
+                            .frame(width: 6.5, height: 6.5)
+                        Text(isOn ? "等待智能设备接入" : "IoT 网络未广播")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isOn ? Color.primary : Color.secondary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 0)
-                        if clients > 1 {
-                            Text("+\(clients - 1)")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(WifiPalette.iotInk)
+                    }
+                    Text("独立 2.4 GHz 广覆盖通道，兼容低功耗传感器与老款家电")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(Array(onlineDevices.prefix(2))) { device in
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(WifiPalette.live)
+                                .frame(width: 6, height: 6)
+                            Text(device.displayName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            Text(device.ip.isEmpty ? device.mac : device.ip)
+                                .font(.system(size: 11))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(dark ? Color.white.opacity(0.06) : Color.primary.opacity(0.035))
                         }
                     }
-                    Text(sample.ip.isEmpty ? sample.mac : sample.ip)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    WifiChip(text: sample.iface.isEmpty ? bandTag : sample.iface,
-                             tint: WifiPalette.iot,
-                             ink: WifiPalette.iotInk)
-                } else {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color.secondary.opacity(0.45))
-                            .frame(width: 7, height: 7)
-                        Text(isOn ? "等待 IoT 设备接入" : "IoT 网络未广播")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+
+                    if clients > 2 {
+                        Text("以及另外 \(clients - 2) 台在线设备")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ink)
+                            .padding(.leading, 4)
                     }
-                    Text("兼容老款智能家居与传感器")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                 }
-                Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .frame(height: 84)
-            .background {
-                AdaptiveFill(shape: RoundedRectangle(cornerRadius: 12, style: .continuous),
-                             color: Color(.secondarySystemGroupedBackground))
-            }
-            .overlay {
-                AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 12, style: .continuous),
-                               color: sample != nil && isOn ? WifiPalette.iot : Color.primary,
-                               width: 0.8,
-                               strength: sample != nil && isOn ? 0.55 : 0.2)
-            }
         }
     }
 }
 
-/// 三层波纹 + 一条连到右侧设备卡的线（参考的 Canvas 逐项重画）。
-private struct IotRipples: View {
+private struct IotSignalWave: View {
     let tint: Color
     let active: Bool
 
     var body: some View {
         Canvas { ctx, size in
-            let cx: CGFloat = 44
-            let cy = size.height / 2
-            let outer: CGFloat = 38
-            let mid: CGFloat = 26
-            let inner: CGFloat = 14.5
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radii: [CGFloat] = [38, 28, 18]
+            let opacities: [Double] = active ? [0.16, 0.28, 0.48] : [0.08, 0.14, 0.22]
 
-            ctx.stroke(Path(ellipseIn: CGRect(x: cx - outer, y: cy - outer, width: outer * 2, height: outer * 2)),
-                       with: .color(tint.opacity(active ? 0.25 : 0.14)),
-                       style: StrokeStyle(lineWidth: 1.2, dash: [6, 5]))
+            for (idx, radius) in radii.enumerated() {
+                let rect = CGRect(x: center.x - radius, y: center.y - radius,
+                                  width: radius * 2, height: radius * 2)
+                if idx == 0 {
+                    ctx.fill(Path(ellipseIn: rect), with: .color(tint.opacity(active ? 0.06 : 0.03)))
+                }
+                ctx.stroke(Path(ellipseIn: rect),
+                           with: .color(tint.opacity(opacities[idx])),
+                           style: StrokeStyle(lineWidth: idx == 2 ? 1.5 : 1.1))
+            }
 
-            ctx.stroke(Path(ellipseIn: CGRect(x: cx - mid, y: cy - mid, width: mid * 2, height: mid * 2)),
-                       with: .color(tint.opacity(active ? 0.38 : 0.20)),
-                       style: StrokeStyle(lineWidth: 1.4))
-
-            let innerRect = CGRect(x: cx - inner, y: cy - inner, width: inner * 2, height: inner * 2)
-            ctx.fill(Path(ellipseIn: innerRect), with: .color(tint.opacity(active ? 0.18 : 0.08)))
-            ctx.stroke(Path(ellipseIn: innerRect), with: .color(tint), style: StrokeStyle(lineWidth: 1.5))
-
-            // 连到右边设备卡：线接到画布右缘，终点补一颗 3pt 的圆点。
-            var line = Path()
-            line.move(to: CGPoint(x: cx + outer, y: cy))
-            line.addLine(to: CGPoint(x: size.width - 2, y: cy))
-            ctx.stroke(line, with: .color(tint.opacity(active ? 0.85 : 0.35)),
-                       style: StrokeStyle(lineWidth: 1.5))
-            ctx.fill(Path(ellipseIn: CGRect(x: size.width - 5, y: cy - 3, width: 6, height: 6)),
-                     with: .color(tint))
+            let core: CGFloat = 17
+            let coreRect = CGRect(x: center.x - core, y: center.y - core, width: core * 2, height: core * 2)
+            ctx.fill(Path(ellipseIn: coreRect), with: .color(tint.opacity(active ? 0.18 : 0.09)))
         }
     }
 }
 
-// MARK: - 多链路：双频汇聚
+// MARK: - Wi-Fi 7 MLO 光轨汇聚视觉
 
-/// 五段式（参考 `MloWifiTabPage`）：路由器线稿 → 双频胶囊 → MLO 圆筒 → 速度条 → Wi-Fi 7 手机框。
-private struct MloViz: View {
+private struct MloAggregateHero: View {
+    @Environment(\.colorScheme) private var colorScheme
     let isOn: Bool
     let model: String
+
+    private var dark: Bool { colorScheme == .dark }
+    private var tint: Color { WifiPalette.accent }
 
     private var shortModel: String {
         let trimmed = model.trimmingCharacters(in: .whitespaces)
@@ -1747,68 +1865,116 @@ private struct MloViz: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             VStack(spacing: 4) {
-                // 用 `RouterGlyph.swift` 里那份官方 `/www/model.svg` 线稿（同一张图，
-                // 拓扑中心用的就是它）。以前这里是自己手描的「斜视方盒」，
-                // 没有天线、角度也不对，和官方实机图一眼就分得出（用户 2026-11-28 报的）。
-                RouterModelGlyph(width: 56, tint: isOn ? WifiPalette.accent : Color.secondary)
+                RouterModelGlyph(width: 54, tint: isOn ? tint : Color.secondary)
                 Text(shortModel)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
-            .frame(width: 62)
+            .frame(width: 60)
 
-            VStack(spacing: 6) {
-                Text("5 GHz")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 21)
-                    .background {
-                        Capsule().fill(WifiPalette.accent.opacity(isOn ? 0.92 : 0.78))
-                    }
+            ZStack {
+                MloCurveConnector(active: isOn, tint: tint)
 
-                Text("2.4 GHz")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(WifiPalette.ink)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 21)
-                    .background {
-                        Capsule().fill(WifiPalette.accent.opacity(0.12))
+                VStack {
+                    HStack {
+                        Text("5 GHz")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(isOn ? WifiPalette.ink : Color.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(tint.opacity(isOn ? 0.14 : 0.06), in: Capsule())
+                        Spacer()
                     }
-                    .overlay {
-                        Capsule().strokeBorder(WifiPalette.accent.opacity(0.45), lineWidth: 0.75)
+                    Spacer()
+                    HStack {
+                        Text("2.4 GHz")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(dark ? 0.08 : 0.05), in: Capsule())
+                        Spacer()
                     }
+                }
+                .padding(.vertical, 2)
             }
             .frame(maxWidth: .infinity)
+            .frame(height: 58)
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(WifiPalette.accent.opacity(isOn ? 0.72 : 0.42), lineWidth: 1.2)
+            VStack(spacing: 1) {
+                Text("Wi-Fi 7")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(isOn ? WifiPalette.ink.opacity(0.85) : Color.secondary)
                 Text("MLO")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(WifiPalette.ink)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(isOn ? WifiPalette.ink : Color.secondary)
             }
-            .frame(width: 56, height: 54)
+            .frame(width: 62, height: 58)
+            .background {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(isOn
+                          ? tint.opacity(dark ? 0.20 : 0.12)
+                          : Color.primary.opacity(dark ? 0.06 : 0.04))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(isOn
+                                  ? tint.opacity(0.40)
+                                  : Color.primary.opacity(0.12),
+                                  lineWidth: 0.9)
+            }
+        }
+    }
+}
 
-            VStack(alignment: .leading, spacing: 7) {
-                Capsule().fill(WifiPalette.accent.opacity(0.75)).frame(width: 22, height: 5.5)
-                Capsule().fill(WifiPalette.accent.opacity(0.52)).frame(width: 26, height: 5.5)
-                Capsule().fill(WifiPalette.accent.opacity(0.32)).frame(width: 18, height: 5.5)
-            }
-            .frame(width: 26, alignment: .leading)
+private struct MloCurveConnector: View {
+    let active: Bool
+    let tint: Color
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(isOn ? WifiPalette.accent : Color.secondary, lineWidth: 1.2)
-                Image(systemName: "wifi")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(WifiPalette.ink)
-            }
-            .frame(width: 42, height: 58)
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width
+            let h = size.height
+            let midY = h / 2
+            let startX: CGFloat = 54
+            let endX = w - 4
+
+            guard endX > startX else { return }
+
+            let upperStart = CGPoint(x: startX, y: 12)
+            let lowerStart = CGPoint(x: startX, y: h - 12)
+            let target = CGPoint(x: endX, y: midY)
+
+            var upper = Path()
+            upper.move(to: upperStart)
+            upper.addCurve(
+                to: target,
+                control1: CGPoint(x: startX + (endX - startX) * 0.52, y: upperStart.y),
+                control2: CGPoint(x: endX - (endX - startX) * 0.35, y: midY)
+            )
+
+            var lower = Path()
+            lower.move(to: lowerStart)
+            lower.addCurve(
+                to: target,
+                control1: CGPoint(x: startX + (endX - startX) * 0.52, y: lowerStart.y),
+                control2: CGPoint(x: endX - (endX - startX) * 0.35, y: midY)
+            )
+
+            let dash: [CGFloat] = active ? [] : [3, 3]
+            ctx.stroke(upper,
+                       with: .color(active ? tint : Color.secondary.opacity(0.35)),
+                       style: StrokeStyle(lineWidth: 1.8, lineCap: .round, dash: dash))
+            ctx.stroke(lower,
+                       with: .color(active ? tint.opacity(0.55) : Color.secondary.opacity(0.25)),
+                       style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: dash))
+
+            ctx.fill(Path(ellipseIn: CGRect(x: target.x - 3, y: target.y - 3, width: 6, height: 6)),
+                     with: .color(active ? tint : Color.secondary.opacity(0.4)))
         }
     }
 }

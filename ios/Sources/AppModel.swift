@@ -3978,13 +3978,8 @@ private struct NetVap {
             // 核数在路由器上数好再传上来，省得把 /proc/cpuinfo 整段搬过来再逐行扫。
             value.cpuCores = Int(firstLine(sections["CPUCORES"])) ?? 0
             let glVer = firstLine(sections["GLVER"])
-            let glType = firstLine(sections["GLTYPE"])
             if !glVer.isEmpty {
-                if !glType.isEmpty && !glVer.localizedCaseInsensitiveContains(glType) {
-                    value.firmware = "\(glVer) \(glType)"
-                } else {
-                    value.firmware = glVer
-                }
+                value.firmware = glVer.lowercased().hasPrefix("gl.inet") ? glVer : "GL.iNet \(glVer)"
             } else {
                 value.firmware = parseRelease(sections["RELEASE"] ?? "")
             }
@@ -6021,7 +6016,6 @@ private extension AppModel {
         echo @@MODEL; cat /tmp/sysinfo/model 2>/dev/null
         echo @@HOST; cat /proc/sys/kernel/hostname 2>/dev/null
         echo @@GLVER; cat /etc/glversion 2>/dev/null
-        echo @@GLTYPE; cat /etc/version.type 2>/dev/null
         echo @@RELEASE; cat /etc/openwrt_release 2>/dev/null
         echo @@KERNEL; uname -r 2>/dev/null
         echo @@ARCH; uname -m 2>/dev/null
