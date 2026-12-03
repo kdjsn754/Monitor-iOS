@@ -28,8 +28,8 @@ struct SettingsView: View {
                             PanelView(target: target)
                                 .preferredColorScheme(.light)
                         }
-                    featuresCard
                     AppearanceCard()
+                    featuresCard
                     aboutCard
                     dangerCard
                 }
@@ -140,12 +140,12 @@ struct SettingsView: View {
 
     // MARK: - 路由器（当前连接 + 网页入口 + 三项快捷操作）
 
-    /// 连接主卡片（v3.8.6）：
-    /// 上半部分展示图标、设备名称、状态胶囊、SSH 地址及独立端口微胶囊；
-    /// 下半部分先主后次：整宽蓝色网页后台主按钮置顶，下方三列紧致操作条收口切换/新建/编辑。
+    /// 连接主卡片（v3.8.7）：
+    /// 头部采用左右均衡两行排版（左设备名与地址，右状态胶囊与独立端口微胶囊），
+    /// 操作区将「切换 / 新建 / 编辑」三按钮排在整宽「打开网页后台」主按钮上方。
     private var routerCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -168,47 +168,73 @@ struct SettingsView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("路由器，\(statusLabel)")
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 8) {
                         Text(routerTitle)
                             .font(.system(size: 18, weight: .bold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.7)
+                            .minimumScaleFactor(0.75)
 
-                        Spacer(minLength: 4)
+                        Spacer(minLength: 6)
 
                         Text(statusLabel)
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(statusColor)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(statusColor.opacity(0.13), in: Capsule())
+                            .background {
+                                Capsule()
+                                    .fill(statusColor.opacity(0.16))
+                                    .overlay {
+                                        Capsule()
+                                            .strokeBorder(statusColor.opacity(0.28), lineWidth: 0.5)
+                                    }
+                            }
                     }
 
-                    Text(routerEndpointText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    HStack(spacing: 6) {
+                        Text(routerEndpointText)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
+                            .truncationMode(.middle)
 
-                    if let profile = model.currentProfile, !configuredWebKinds.isEmpty {
-                        HStack(spacing: 6) {
-                            ForEach(configuredWebKinds, id: \.self) { kind in
-                                switch kind {
-                                case .official:
-                                    portBadge("官方 :\(profile.configuredOfficialPort ?? profile.officialPortValue)", tint: .blue)
-                                case .luci:
-                                    portBadge("LuCI :\(profile.configuredLuciPort ?? profile.webPortValue)", tint: .indigo)
+                        Spacer(minLength: 6)
+
+                        if let profile = model.currentProfile, !configuredWebKinds.isEmpty {
+                            HStack(spacing: 5) {
+                                ForEach(configuredWebKinds, id: \.self) { kind in
+                                    switch kind {
+                                    case .official:
+                                        portBadge("官方 :\(profile.configuredOfficialPort ?? profile.officialPortValue)", tint: .blue)
+                                    case .luci:
+                                        portBadge("LuCI :\(profile.configuredLuciPort ?? profile.webPortValue)", tint: .teal)
+                                    }
                                 }
                             }
+                            .fixedSize()
                         }
-                        .padding(.top, 1)
                     }
                 }
             }
 
             CardRule()
+
+            HStack(spacing: 8) {
+                actionTile("切换连接", icon: "arrow.left.arrow.right",
+                           enabled: !model.profiles.isEmpty) {
+                    showSwitcher = true
+                }
+                actionTile("新建连接", icon: "plus") {
+                    openEditor(nil)
+                }
+                actionTile("编辑连接", icon: "pencil",
+                           enabled: model.currentProfile != nil) {
+                    openEditor(model.currentProfile ?? model.profiles.first)
+                }
+            }
 
             Button {
                 let kinds = configuredWebKinds
@@ -236,20 +262,6 @@ struct SettingsView: View {
             .buttonStyle(.plain)
             .disabled(!canOpenWeb)
 
-            HStack(spacing: 8) {
-                actionTile("切换连接", icon: "arrow.left.arrow.right",
-                           enabled: !model.profiles.isEmpty) {
-                    showSwitcher = true
-                }
-                actionTile("新建连接", icon: "plus") {
-                    openEditor(nil)
-                }
-                actionTile("编辑连接", icon: "pencil",
-                           enabled: model.currentProfile != nil) {
-                    openEditor(model.currentProfile ?? model.profiles.first)
-                }
-            }
-
             if let error = model.errorMessage {
                 ErrorBanner(text: error) { model.clearError() }
             }
@@ -260,12 +272,19 @@ struct SettingsView: View {
 
     private func portBadge(_ text: String, tint: Color) -> some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .medium))
+            .font(.system(size: 10.5, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
-            .background(tint.opacity(0.10), in: Capsule())
+            .background {
+                Capsule()
+                    .fill(tint.opacity(0.15))
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(tint.opacity(0.28), lineWidth: 0.5)
+                    }
+            }
     }
 
     private var configuredWebKinds: [RouterWebKind] {
