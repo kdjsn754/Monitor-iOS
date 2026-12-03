@@ -628,15 +628,16 @@ struct OverviewView: View {
                         HStack(spacing: 5) {
                             Text("查看全部")
                                 .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Color(.systemBlue))
                             Spacer(minLength: 6)
                             Text("\(clients.count) 台")
                                 .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color(.secondaryLabel))
                                 .monospacedDigit()
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(.tertiaryLabel))
                         }
-                        .foregroundStyle(Color(.systemBlue))
                         .padding(.vertical, 10)
                         .contentShape(Rectangle())
                     }

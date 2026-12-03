@@ -53,8 +53,8 @@ enum RouterWebKind: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .official: return "官方页面后台"
-        case .luci: return "LuCI 页面后台"
+        case .official: return "官方后台"
+        case .luci: return "LuCI 后台"
         }
     }
 

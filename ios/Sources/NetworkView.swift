@@ -33,12 +33,8 @@ struct NetworkView: View {
     /// 长按离线设备后要删的那一条（v3.2.7）。非 nil 就是确认浮层开着。
     @State private var pendingDeleteClient: NetClient?
     @State private var deletingClient = false
-    @State private var editingBand: WifiBandInfo?
-    @State private var editingMainBand: WifiBandInfo?
     @State private var pendingDisableBand: WifiBandInfo?
     @State private var editingClient: NetClient?
-    /// 无线分组编辑页（v3.0.0）。
-    @State private var editingGroup: WifiNetGroup?
     /// 正在切开关的组，切的过程中把开关按住，避免连点写出两次相反的值。
     @State private var busyGroups: Set<String> = []
     /// 局域网二级页（点拓扑中间那个路由器、或有线那片叶子进来）。
@@ -102,20 +98,8 @@ struct NetworkView: View {
                         }
                     }
                 }
-                .sheet(item: $editingBand) { band in
-                    BandEditorSheet(band: band, isLastLive: isLastLiveBand(band))
-                        .presentationBackground(Color.clear)
-                }
-                .sheet(item: $editingMainBand) { band in
-                    WifiBandSheet(band: band, isLastLive: isLastLiveBand(band))
-                        .presentationBackground(Color.clear)
-                }
                 .sheet(item: $editingClient) { client in
                     ClientEditorSheet(client: client)
-                        .presentationBackground(Color.clear)
-                }
-                .sheet(item: $editingGroup) { group in
-                    WifiGroupEditorSheet(group: group)
                         .presentationBackground(Color.clear)
                 }
                 .navigationDestination(isPresented: $showLan) {
@@ -467,58 +451,67 @@ struct NetworkView: View {
     }
 
     /// 一片叶子：彩色圆底图标 + 名称 + 值 + 底下一行小数字。
-    /// 频段点开是编辑页，有线点开是局域网与端口二级页（端口状态在那儿）。
+    /// 频段仅作状态展示（无线设置统一从「无线 → 管理」进入），有线点开是局域网与端口二级页。
     private func leafNode(_ leaf: TopoLeaf, openLan: @escaping () -> Void) -> some View {
-        Button {
-            if let band = leaf.band {
-                editingBand = band
-            } else {
-                openLan()
+        let content = VStack(spacing: 5) {
+            ZStack {
+                Circle()
+                    .fill(leaf.color.opacity(leaf.on ? 0.15 : 0.07))
+                    .frame(width: 34, height: 34)
+                Image(systemName: leaf.icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(leaf.on ? leaf.color : Color(.systemGray3))
             }
-        } label: {
-            VStack(spacing: 5) {
-                ZStack {
-                    Circle()
-                        .fill(leaf.color.opacity(leaf.on ? 0.15 : 0.07))
-                        .frame(width: 34, height: 34)
-                    Image(systemName: leaf.icon)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(leaf.on ? leaf.color : Color(.systemGray3))
-                }
-                .padding(.bottom, 2)
+            .padding(.bottom, 2)
+            HStack(spacing: 3) {
                 Text(leaf.title)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(leaf.on ? Color.primary : Color.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text(leaf.value)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                Text(leaf.caption)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                if leaf.band == nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 11)
-            .padding(.horizontal, 4)
-            .background {
-                AdaptiveFill(shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
-                             color: Color(.systemBackground))
-                    .overlay {
-                        AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
-                                       color: leaf.on ? leaf.color : Color(.separator),
-                                       width: 0.8, strength: leaf.on ? 0.55 : 0.45)
-                    }
-                    .shadow(color: Color.black.opacity(0.04), radius: 5, y: 2)
-            }
-            .contentShape(Rectangle())
+            Text(leaf.value)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+            Text(leaf.caption)
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 11)
+        .padding(.horizontal, 4)
+        .background {
+            AdaptiveFill(shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                         color: Color(.systemBackground))
+                .overlay {
+                    AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                                   color: leaf.on ? leaf.color : Color(.separator),
+                                   width: 0.8, strength: leaf.on ? 0.55 : 0.45)
+                }
+                .shadow(color: Color.black.opacity(0.04), radius: 5, y: 2)
+        }
+
+        return Group {
+            if leaf.band == nil {
+                Button(action: openLan) {
+                    content
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                content
+            }
+        }
     }
 
     /// 把 `12.4 MB/s` 拆成数字和单位，数字才能用大字号。
@@ -664,11 +657,10 @@ struct NetworkView: View {
     /// 说明文字**——2026-10-31 定的规矩：页面上不放解释性小字。
     private var wifiCard: some View {
         let groups = info.wifiGroups
-        let total = groups.reduce(0) { $0 + $1.clients }
         let rows = wifiRows(groups)
         return card("无线", icon: "wifi",
-                    // 首帧不写「更多」，也不提前出现不可点的箭头。
-                    trailing: !info.loaded ? "" : (total > 0 ? "\(total) 台" : "更多"),
+                    // 首帧不写「管理」，也不提前出现不可点的箭头。
+                    trailing: !info.loaded ? "" : "管理",
                     trailingAction: info.loaded ? { showWifi = true } : nil) {
             LoadedSwap(loaded: info.loaded) {
                 VStack(spacing: 0) {
@@ -678,10 +670,16 @@ struct NetworkView: View {
                                 .font(UI.row())
                                 .foregroundStyle(.secondary)
                             Spacer(minLength: 0)
-                            Button("去开启") { showWifi = true }
+                            Button { showWifi = true } label: {
+                                HStack(spacing: 3) {
+                                    Text("去开启")
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
                                 .font(UI.row(.medium))
-                                .foregroundStyle(.blue)
-                                .buttonStyle(.plain)
+                                .foregroundStyle(.primary)
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(.vertical, 10)
                     } else {
@@ -750,29 +748,18 @@ struct NetworkView: View {
 
     private func wifiRowView(_ row: WifiRow) -> some View {
         HStack(spacing: 12) {
-            Button {
-                if let member = row.member {
-                    editingMainBand = member
-                } else {
-                    editingGroup = row.group
-                }
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(row.ssid.isEmpty ? "—" : row.ssid)
-                        .font(UI.row(.semibold))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(row.detail)
-                        .font(UI.label())
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(row.ssid.isEmpty ? "—" : row.ssid)
+                    .font(UI.row(.semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(row.detail)
+                    .font(UI.label())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
             }
-            .buttonStyle(.plain)
-            .disabled(row.member.map { !$0.editable } ?? !row.group.editable)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             // 写入期间把开关换成转圈：重启无线要 6~8 秒（见 `reloadWireless`），
             // 只把开关置灰的话看着就是「点了没反应」。
@@ -1196,225 +1183,6 @@ struct NetworkView: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 10)
-    }
-}
-
-// MARK: - 编辑 Wi-Fi
-
-/// 一个频段的编辑页：名称 / 密码 / 隐藏 / 启用 / 信道 / 频宽 / 发射功率。
-///
-/// 版式跟「连接设备」「切换连接」那几个弹窗一致：`Form` + 右上角保存。
-/// 保存成功后自己关掉并让上一页刷新；失败就把原因留在表单里，不关窗——
-/// 关掉再弹提示，用户还得重新点进来一次。
-private struct BandEditorSheet: View {
-    @Environment(AppModel.self) private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-
-    let band: WifiBandInfo
-    var isLastLive: Bool = false
-
-    @State private var ssid: String
-    @State private var key: String
-    @State private var revealKey = false
-    @State private var hidden: Bool
-    @State private var enabled: Bool
-    @State private var channel: String
-    @State private var width: String
-    @State private var power: Int
-    @State private var busy = false
-    @State private var errorText: String?
-
-    init(band: WifiBandInfo, isLastLive: Bool = false) {
-        self.band = band
-        self.isLastLive = isLastLive
-        _ssid = State(initialValue: band.ssid)
-        _key = State(initialValue: band.key)
-        _hidden = State(initialValue: band.hidden)
-        _enabled = State(initialValue: band.ssidOn)
-        _channel = State(initialValue: band.channelMode.isEmpty ? "auto" : band.channelMode)
-        let current = band.width.isEmpty ? (band.band == "2.4" ? "40" : "80") : band.width
-        _width = State(initialValue: current)
-        _power = State(initialValue: band.txPowerPercent > 0 ? band.txPowerPercent : 100)
-    }
-
-    /// 有密码的加密方式才显示密码行（`none` 时写了也没意义）。
-    private var needsKey: Bool {
-        !band.encryption.isEmpty && band.encryption != "none"
-    }
-
-    private var repeaterLocked: Bool {
-        model.network.isRepeaterLocked(band: band.band)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack {
-                        Text("名称")
-                        TextField("", text: $ssid)
-                            .multilineTextAlignment(.trailing)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                    .adaptiveRowBackground()
-
-                    if needsKey {
-                        HStack(spacing: 8) {
-                            Text("密码")
-                            Spacer(minLength: 8)
-                            Group {
-                                if revealKey {
-                                    TextField("8–63 位字符", text: $key)
-                                } else {
-                                    SecureField("8–63 位字符", text: $key)
-                                }
-                            }
-                            .multilineTextAlignment(.trailing)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-
-                            Button {
-                                revealKey.toggle()
-                            } label: {
-                                Image(systemName: revealKey ? "eye.slash" : "eye")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(revealKey ? "隐藏密码" : "显示密码")
-                        }
-                        .adaptiveRowBackground()
-                    }
-
-                    Toggle("隐藏网络", isOn: $hidden)
-                        .blueSwitch()
-                        .adaptiveRowBackground()
-                    Toggle("启用", isOn: $enabled)
-                        .blueSwitch()
-                        .disabled(isLastLive && enabled)
-                        .adaptiveRowBackground()
-                }
-                if isLastLive {
-                    Section {
-                        Text("这是当前主网络最后一个在广播的频段；如需关闭，请返回列表确认后再操作。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .adaptiveRowBackground()
-                    }
-                }
-
-                Section {
-                    Picker("信道", selection: $channel) {
-                        Text("自动").tag("auto")
-                        ForEach(band.channelOptions, id: \.self) { value in
-                            Text("CH \(value)").tag(String(value))
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .disabled(repeaterLocked)
-                    .opacity(repeaterLocked ? 0.5 : 1)
-                    .adaptiveRowBackground()
-
-                    Picker("频宽", selection: $width) {
-                        ForEach(band.widthOptions, id: \.self) { value in
-                            Text("\(value) MHz").tag(value)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .disabled(repeaterLocked)
-                    .opacity(repeaterLocked ? 0.5 : 1)
-                    .adaptiveRowBackground()
-
-                    Picker("发射功率", selection: $power) {
-                        ForEach([100, 75, 50, 25], id: \.self) { value in
-                            Text("\(value)%").tag(value)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .adaptiveRowBackground()
-                    .disabled(!enabled)
-
-                    if repeaterLocked {
-                        Text("中继占用当前频段，信道与频宽已锁定，仅可修改发射功率。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(WifiPalette.amber)
-                            .adaptiveRowBackground()
-                    }
-                }
-
-                if let errorText {
-                    Section {
-                        Text(errorText)
-                            .font(.system(size: 13))
-                            .foregroundStyle(Color(red: 0.85, green: 0.25, blue: 0.22))
-                            .adaptiveRowBackground()
-                    }
-                }
-            }
-            .themedFormBackground()
-            // 弹窗是独立的 NavigationStack，环境值只往下传，这里要自己说一遍：
-            // 按钮文字主色、开关蓝（`ButtonStyles.swift` 的四类）。
-            .primaryButtons()
-            .navigationTitle(band.bandName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("取消") { dismiss() }
-                        .navBarTint()
-                        .disabled(busy)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if busy {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Button("保存") { Task { await save() } }
-                            .fontWeight(.semibold)
-                            .navBarTint()
-                    }
-                }
-            }
-        }
-    }
-
-    private func save() async {
-        guard !busy else { return }
-        let cleanSSID = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanSSID.isEmpty else {
-            errorText = "网络名称不能为空"
-            return
-        }
-        if needsKey {
-            let validASCII = key.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value <= 0x7E }
-            guard key.count >= 8, key.count <= 63, validASCII else {
-                errorText = "密码需要 8–63 位可见 ASCII 字符"
-                return
-            }
-        }
-        if isLastLive, !enabled {
-            errorText = "不能在这里直接关闭最后一个在广播的频段"
-            return
-        }
-        busy = true
-        errorText = nil
-        let problem = await model.saveBand(band,
-                                           ssid: cleanSSID,
-                                           key: key,
-                                           hidden: hidden,
-                                           enabled: enabled,
-                                           channel: repeaterLocked ? nil : channel,
-                                           width: repeaterLocked ? nil : width,
-                                           power: power)
-        busy = false
-        guard let problem else {
-            model.notice = Notice(kind: .ok,
-                                  title: "\(band.bandName) 已保存",
-                                  detail: cleanSSID)
-            dismiss()
-            await model.manualRefresh()
-            return
-        }
-        errorText = problem
     }
 }
 

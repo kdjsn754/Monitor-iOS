@@ -545,7 +545,7 @@ private struct WebPanelChoiceOverlay: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(scheme == .dark ? 0.42 : 0.16)
+            Color.black.opacity(scheme == .dark ? 0.52 : 0.28)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { onDismiss() }
@@ -566,15 +566,15 @@ private struct WebPanelChoiceOverlay: View {
             .frame(maxWidth: 340, alignment: .leading)
             .background {
                 RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                    .fill(scheme == .dark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground))
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.16 : 0.65),
-                                  lineWidth: 0.8)
+                    .strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06),
+                                  lineWidth: 0.75)
             }
-            .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.20),
-                    radius: 32, y: 14)
+            .shadow(color: .black.opacity(scheme == .dark ? 0.55 : 0.16),
+                    radius: 28, y: 12)
             .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             .onTapGesture {}
             .padding(.horizontal, 24)
@@ -647,7 +647,7 @@ private struct WebPanelChoiceOverlay: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                            .minimumScaleFactor(0.9)
 
                         Spacer(minLength: 4)
 
@@ -655,7 +655,7 @@ private struct WebPanelChoiceOverlay: View {
                             .font(.system(size: 11, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(tint)
-                            .frame(minWidth: 66)
+                            .frame(minWidth: 68)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2.5)
                             .background(tint.opacity(0.12), in: Capsule())
@@ -682,14 +682,12 @@ private struct WebPanelChoiceOverlay: View {
             .padding(.vertical, 12)
             .background {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.62))
-                    .shadow(color: scheme == .dark ? .clear : Color.black.opacity(0.04),
-                            radius: 6, y: 2)
+                    .fill(scheme == .dark ? Color.white.opacity(0.06) : Color(.secondarySystemGroupedBackground))
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.78),
-                                  lineWidth: 0.7)
+                    .strokeBorder(scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.05),
+                                  lineWidth: 0.6)
             }
             .cardTapShape(radius: 18)
         }
@@ -705,7 +703,7 @@ private struct WebPanelChoiceOverlay: View {
                     .font(.system(size: 11.5))
                     .lineLimit(1)
             }
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.secondary)
 
             Spacer(minLength: 8)
 
