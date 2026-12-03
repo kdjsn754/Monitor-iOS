@@ -248,13 +248,13 @@ struct SettingsView: View {
         return model.connectionName(for: profile)
     }
 
-    /// 参考图那行：`root@192.168.8.1:22 · 官方 :80 · LuCI :8080`。
+    /// 参考图那行：`root@192.168.8.1:22 · 官方 80 · LuCI 8080`。
     private var routerSubtitle: String {
         guard let profile = model.currentProfile else {
             return "点「新建连接」填地址和密码"
         }
-        return "\(profile.user)@\(profile.host):\(profile.port) · 官方 :\(profile.officialPortValue)"
-            + " · LuCI :\(profile.webPortValue)"
+        return "\(profile.user)@\(profile.host):\(profile.port) · 官方 \(profile.officialPortValue)"
+            + " · LuCI \(profile.webPortValue)"
     }
 
     /// 三个等宽方块按钮：图标在上、文字在下。
@@ -647,14 +647,16 @@ private struct WebPanelChoiceOverlay: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
 
-                        Text(verbatim: ":\(port)")
+                        Text(verbatim: "端口 \(port)")
                             .font(.system(size: 11, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(tint)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(tint.opacity(0.12), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
                     }
 
                     Text(subtitle)

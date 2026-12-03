@@ -3977,7 +3977,17 @@ private struct NetVap {
             value.architecture = firstLine(sections["ARCH"])
             // 核数在路由器上数好再传上来，省得把 /proc/cpuinfo 整段搬过来再逐行扫。
             value.cpuCores = Int(firstLine(sections["CPUCORES"])) ?? 0
-            value.firmware = parseRelease(sections["RELEASE"] ?? "")
+            let glVer = firstLine(sections["GLVER"])
+            let glType = firstLine(sections["GLTYPE"])
+            if !glVer.isEmpty {
+                if !glType.isEmpty && !glVer.localizedCaseInsensitiveContains(glType) {
+                    value.firmware = "\(glVer) \(glType)"
+                } else {
+                    value.firmware = glVer
+                }
+            } else {
+                value.firmware = parseRelease(sections["RELEASE"] ?? "")
+            }
             routerInfo = value
             // 命令执行成功且返回了段数据就算问过（极简固件即使缺某些字段也不卡死骨架）。
             if !sections.isEmpty || !value.model.isEmpty || !value.hostname.isEmpty || !value.kernel.isEmpty {
@@ -6010,6 +6020,8 @@ private extension AppModel {
         lowPriority("""
         echo @@MODEL; cat /tmp/sysinfo/model 2>/dev/null
         echo @@HOST; cat /proc/sys/kernel/hostname 2>/dev/null
+        echo @@GLVER; cat /etc/glversion 2>/dev/null
+        echo @@GLTYPE; cat /etc/version.type 2>/dev/null
         echo @@RELEASE; cat /etc/openwrt_release 2>/dev/null
         echo @@KERNEL; uname -r 2>/dev/null
         echo @@ARCH; uname -m 2>/dev/null
