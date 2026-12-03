@@ -28,9 +28,8 @@ struct SettingsView: View {
                             PanelView(target: target)
                                 .preferredColorScheme(.light)
                         }
+                    featuresCard
                     AppearanceCard()
-                    automationCard
-                    overviewModulesCard
                     aboutCard
                     dangerCard
                 }
@@ -139,73 +138,77 @@ struct SettingsView: View {
         )
     }
 
-    // MARK: - 路由器（当前连接 + 三个动作 + 网页后台）
+    // MARK: - 路由器（当前连接 + 网页入口 + 三项快捷操作）
 
-    /// 参照「图标 + 大标题 + 地址」的卡片版式重排：
-    /// 上半部分是当前这台路由器是谁，下面一排三个等宽方块按钮，最后是一条整宽主按钮。
+    /// 连接主卡片（v3.8.6）：
+    /// 上半部分展示图标、设备名称、状态胶囊、SSH 地址及独立端口微胶囊；
+    /// 下半部分先主后次：整宽蓝色网页后台主按钮置顶，下方三列紧致操作条收口切换/新建/编辑。
     private var routerCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 14) {
-                // 状态不再占标题的宽度：参考图里标题是整行铺开的，
-                // 右上角再挂一个「已连接」胶囊会把名字和地址挤成省略号。
-                // 改成图标右下角一枚小圆点，颜色即状态。
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(Color.blue.opacity(0.10))
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(Color.blue.opacity(0.22), lineWidth: 1)
-                        // 与桌面图标同一枚线稿。58pt 的方块里放 26pt 时，
-                        // 因为墨迹只有框高的七成，实际看着只有方块的 1/3 大，
-                        // 四周空得发虚；38pt 才填到合适的分量。
-                        RouterGlyph(size: 38)
+                        RouterGlyph(size: 32)
                     }
-                    .frame(width: 58, height: 58)
+                    .frame(width: 50, height: 50)
 
                     Circle()
                         .fill(statusColor)
-                        .frame(width: 13, height: 13)
+                        .frame(width: 12, height: 12)
                         .overlay {
                             Circle()
-                                .strokeBorder(Color(.secondarySystemGroupedBackground),
-                                              lineWidth: 2.5)
+                                .strokeBorder(Color(.secondarySystemGroupedBackground), lineWidth: 2)
                         }
                         .offset(x: 2, y: 2)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("路由器，\(statusLabel)")
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(routerTitle)
-                        .font(.system(size: 17, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    Text(routerSubtitle)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(routerTitle)
+                            .font(.system(size: 18, weight: .bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+
+                        Spacer(minLength: 4)
+
+                        Text(statusLabel)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(statusColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(statusColor.opacity(0.13), in: Capsule())
+                    }
+
+                    Text(routerEndpointText)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
+                        .monospacedDigit()
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
                         .truncationMode(.middle)
-                }
 
-                Spacer(minLength: 0)
+                    if let profile = model.currentProfile, !configuredWebKinds.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(configuredWebKinds, id: \.self) { kind in
+                                switch kind {
+                                case .official:
+                                    portBadge("官方 :\(profile.configuredOfficialPort ?? profile.officialPortValue)", tint: .blue)
+                                case .luci:
+                                    portBadge("LuCI :\(profile.configuredLuciPort ?? profile.webPortValue)", tint: .indigo)
+                                }
+                            }
+                        }
+                        .padding(.top, 1)
+                    }
+                }
             }
 
             CardRule()
-
-            HStack(spacing: 9) {
-                actionTile("切换连接", icon: "arrow.left.arrow.right",
-                           enabled: !model.profiles.isEmpty) {
-                    showSwitcher = true
-                }
-                actionTile("新建连接", icon: "plus") {
-                    openEditor(nil)
-                }
-                actionTile("编辑连接", icon: "pencil",
-                           enabled: model.currentProfile != nil) {
-                    openEditor(model.currentProfile ?? model.profiles.first)
-                }
-            }
 
             Button {
                 let kinds = configuredWebKinds
@@ -222,10 +225,10 @@ struct SettingsView: View {
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 15)
+                .padding(.vertical, 13)
                 .background(
                     canOpenWeb ? Color.blue : Color.blue.opacity(0.14),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 13, style: .continuous)
                 )
                 .foregroundStyle(canOpenWeb ? Color.white : Color.secondary)
                 .cardTapShape()
@@ -233,15 +236,36 @@ struct SettingsView: View {
             .buttonStyle(.plain)
             .disabled(!canOpenWeb)
 
-            // 错误提示：8 秒自动消失，也能点叉立刻收掉。
-            // 以前只在「下一次连接成功」时才清，连不上的红字会一直挂在设置页上，
-            // 除非退出 App 重进——这就是截图里那行一直不走的报错。
+            HStack(spacing: 8) {
+                actionTile("切换连接", icon: "arrow.left.arrow.right",
+                           enabled: !model.profiles.isEmpty) {
+                    showSwitcher = true
+                }
+                actionTile("新建连接", icon: "plus") {
+                    openEditor(nil)
+                }
+                actionTile("编辑连接", icon: "pencil",
+                           enabled: model.currentProfile != nil) {
+                    openEditor(model.currentProfile ?? model.profiles.first)
+                }
+            }
+
             if let error = model.errorMessage {
                 ErrorBanner(text: error) { model.clearError() }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
+    }
+
+    private func portBadge(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(tint.opacity(0.10), in: Capsule())
     }
 
     private var configuredWebKinds: [RouterWebKind] {
@@ -260,55 +284,36 @@ struct SettingsView: View {
     }
 
     private var routerTitle: String {
-        // 名称留空时显示设备名（路由器的 hostname），读不到才退回 IP——见 `connectionName`。
         guard let profile = model.currentProfile else { return "还没有连接" }
         return model.connectionName(for: profile)
     }
 
-    /// 参考图那行：`root@192.168.8.1:22 · 官方 80 · LuCI 8080`（仅展示已填端口）。
-    private var routerSubtitle: String {
+    private var routerEndpointText: String {
         guard let profile = model.currentProfile else {
             return "点「新建连接」填地址和密码"
         }
-        var parts = ["\(profile.user)@\(profile.host):\(profile.port)"]
-        for kind in profile.configuredWebKinds {
-            switch kind {
-            case .official:
-                parts.append("官方 \(profile.configuredOfficialPort ?? profile.officialPortValue)")
-            case .luci:
-                parts.append("LuCI \(profile.configuredLuciPort ?? profile.webPortValue)")
-            }
-        }
-        return parts.joined(separator: " · ")
+        return "\(profile.user)@\(profile.host):\(profile.port)"
     }
 
-    /// 三个等宽方块按钮：图标在上、文字在下。
-    ///
-    /// 以前中间「新建连接」单独用深一档的蓝底 + 蓝字 + 蓝描边当主按钮，
-    /// 结果三块里有一块像另一套控件，摆在一起更像被选中了。现在三块完全同色、
-    /// 同高、同描边，主次只靠位置（新建排中间）和文案表达。
+    /// 三个等宽紧致操作块：图标在上、文字在下。
     private func actionTile(_ title: String, icon: String,
                             enabled: Bool = true,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 7) {
-                // 三个图标的「自带高度」并不一样（arrow.left.arrow.right 比 plus 高约 6pt），
-                // 不框住的话三个盒子就一高一矮。这里统一给 20pt 的框，高度就一致了。
+            VStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    // 一律用 label 色而不是 .primary：白底上要的是纯黑，
-                    // `.primary` 在某些容器里会被降级成一级灰。
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color(uiColor: .label))
-                    .frame(height: 20)
+                    .frame(height: 18)
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Color(uiColor: .label))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 13)
-            .rowTile(radius: 14)
+            .padding(.vertical, 10)
+            .rowTile(radius: 12)
             .cardTapShape()
         }
         .buttonStyle(.plain)
@@ -331,93 +336,108 @@ struct SettingsView: View {
         editorRoute = profile.map(ConnectionEditorRoute.edit) ?? .new
     }
 
+    // MARK: - 功能设置（定时任务 + 概览卡片布局）
 
-    // MARK: - 自动化
-
-    /// 定时任务入口（v3.6.5）。
-    ///
-    /// 单独一张卡，不塞进「外观」：定时重启 / Wi-Fi 开关改的是路由器上的行为，
-    /// 和主题、壁纸不是一类东西。位置放在外观之上，想改的人一眼能看到。
-    private var automationCard: some View {
-        SectionCard("自动化", icon: "clock.arrow.circlepath") {
-            NavigationLink {
-                ScheduleView()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "calendar.badge.clock")
-                        .foregroundStyle(.blue)
-                        .frame(width: 20)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("定时任务").font(.system(size: 15))
-                        Text(automationSubtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 6)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+    /// 将原两张单行空壳卡收口进同一张「功能设置」卡（v3.8.6），减少卡片碎片感。
+    private var featuresCard: some View {
+        SectionCard("功能设置", icon: "slider.horizontal.3") {
+            VStack(spacing: 8) {
+                NavigationLink {
+                    ScheduleView()
+                } label: {
+                    settingsNavRow(
+                        title: "定时任务",
+                        subtitle: automationSubtitle,
+                        icon: "calendar.badge.clock",
+                        tint: .blue,
+                        badge: automationBadge
+                    )
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                CardRule(leading: 44)
+
+                NavigationLink {
+                    ModuleSettingsView()
+                } label: {
+                    settingsNavRow(
+                        title: "概览卡片布局",
+                        subtitle: "显示或隐藏卡片、拖动排序",
+                        icon: "square.grid.2x2",
+                        tint: .teal,
+                        badge: nil
+                    )
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
     }
 
-    /// 摘要只在**真的读过一次**之后才报数：设置页自己不主动去读定时配置，
-    /// 没读过就写「0 项」等于凭空断言一次。
+    private func settingsNavRow(
+        title: String,
+        subtitle: String,
+        icon: String,
+        tint: Color,
+        badge: String?
+    ) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(tint.opacity(0.12))
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 32, height: 32)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if let badge {
+                Text(badge)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(tint.opacity(0.12), in: Capsule())
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+
+    private var automationBadge: String? {
+        guard model.schedule.loaded, model.schedule.activeCount > 0 else { return nil }
+        return "\(model.schedule.activeCount) 项"
+    }
+
     private var automationSubtitle: String {
         guard model.schedule.loaded else { return "指示灯、定时重启、Wi-Fi 定时" }
         let count = model.schedule.activeCount
         return count == 0 ? "指示灯、定时重启、Wi-Fi 定时" : "已启用 \(count) 项定时任务"
     }
 
-    // MARK: - 概览模块
-
-    /// v3.6.7：从「外观」卡独立出来，排在「自动化」之后；
-    /// 原「外观」与「背景」合并至文件末尾的独立视图 `AppearanceCard`（保留原有相册选择器生命周期隔离）。
-    private var overviewModulesCard: some View {
-        SectionCard("概览模块", icon: "square.grid.2x2") {
-            NavigationLink {
-                ModuleSettingsView()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "slider.horizontal.3")
-                        .foregroundStyle(.blue)
-                        .frame(width: 20)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("卡片显示与排序").font(.system(size: 15))
-                        Text("显示或隐藏卡片、拖动排序")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 6)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    // MARK: - 采集与刷新
-    // v3.1.7：整张卡连同二级页（PollSettingsView）一起删掉。刷新节奏固定 2 秒，
-    // 没有可调项，留一行「每 2 秒」只会占地方。
-
-    // 「设备列表」那张卡（自动清理 / 离线时长 / 已隐藏 + 恢复）v2.0.3 已整张搬出设置页，
-    // v2.0.4 起在「连接设备」面板右上角齿轮打开的 OfflineSettingsView 里。
-
     // MARK: - 关于
 
-    /// 平时只留两行：版本 + 连接方式。
-    /// 只有真的跑在「兼容窗口」里（系统按旧尺寸排版、四周留黑边）时，
-    /// 才临时多出一行说明——不然用户只能看到黑边，却不知道是打包 SDK 的问题。
+    /// 精简两行：应用版本 + 连接方式（异常兼容窗口时临时多出一行说明）。
     private var aboutCard: some View {
         SectionCard("关于", icon: "info.circle") {
-            VStack(spacing: 10) {
-                infoRow("版本", appVersion)
+            VStack(spacing: 9) {
+                infoRow("应用版本", appVersion == "—" ? "—" : "v\(appVersion)")
                 CardRule()
                 infoRow("连接方式", "SSH 直连")
                 if let note = compatWindowNote {
@@ -438,9 +458,6 @@ struct SettingsView: View {
         }
     }
 
-    /// 版本号从包里读，别在界面上再抄一份——抄的那份早晚和工程文件对不上。
-    /// 只显示 1.28.x 这种主版本号。build 号（括号里那串）只对开发者有意义，
-    /// 「关于」里挂着反而让人以为要跟着它走。
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
     }
@@ -469,10 +486,10 @@ struct SettingsView: View {
                          color: Color = .secondary) -> some View {
         HStack {
             Text(title)
-                .font(.system(size: 15))
+                .font(.system(size: 14.5))
             Spacer(minLength: 8)
             Text(value)
-                .font(.system(size: 15))
+                .font(.system(size: 14.5))
                 .foregroundStyle(color)
                 .monospacedDigit()
                 .lineLimit(1)
@@ -481,25 +498,21 @@ struct SettingsView: View {
     }
 
     private var dangerCard: some View {
-        VStack(spacing: 10) {
-            Button {
-                confirmLogout = true
-            } label: {
+        Button {
+            confirmLogout = true
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "rectangle.portrait.and.arrow.right")
+                    .font(.system(size: 14, weight: .semibold))
                 Text("断开并清除密码")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color.red.opacity(0.1), in: Capsule())
             }
-            .buttonStyle(.plain)
-
-            Text("清空后需要重新输入密码才能连接，保存的监控设置不会丢。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            .foregroundStyle(Color.red)
+            .frame(maxWidth: .infinity)
+            .cardSurface(horizontal: 16, top: 13, bottom: 13)
+            .cardTapShape()
         }
-        .padding(.top, 4)
+        .buttonStyle(.plain)
     }
 }
 
@@ -985,6 +998,7 @@ private enum BackgroundRoute: Identifiable {
 /// `model` 的变化接回了 body。
 private struct AppearanceCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
     // v1.28.26：默认值从 "system" 改成 "light"——「跟随系统」这个选项已经删了，
     // 新装用户不该落在一个界面上不存在的状态上。老用户的 "system" 由 RootView 迁移。
     @AppStorage("themeMode") private var themeMode = "light"
@@ -1014,17 +1028,6 @@ private struct AppearanceCard: View {
         let icon: String
     }
 
-    /// v1.28.26 起只剩两项（用户：「把外观跟随系统去掉，浅色跟深色加上太阳月亮图标」）。
-    ///
-    /// 图标固定用实心版，不做「选中实心 / 未选中空心」那套：
-    /// `moon` 的轮廓在 15pt 下是一条细弧，看着像个括号，认不出是月亮；
-    /// 统一实心之后形状始终一致，选中与否交给底色和文字颜色区分。
-    ///
-    /// v2.3.8 换了整颗按钮的做法（用户：「这个风格重新设计看看预览」→ 选了无描边胶囊）：
-    /// 以前两颗都描边、未选中那颗还有一圈淡蓝边，看着像「都在待命」，分不清当前值；
-    /// 现在**去描边**，只靠底色区分——选中浅蓝底 `blue 14%` + 蓝字，
-    /// 未选中系统填充灰 `secondarySystemFill` + 次级灰字。
-    /// 灰底用语义色，深色模式自动翻，不用写两套。
     private var themeOptions: [ThemeOption] {
         [ThemeOption(id: "light", title: "浅色", icon: "sun.max.fill"),
          ThemeOption(id: "dark", title: "深色", icon: "moon.fill")]
@@ -1040,9 +1043,13 @@ private struct AppearanceCard: View {
             VStack(spacing: 12) {
                 themeRow
                 CardRule()
-                header
-                if store.isOn { opacityRow }
-                actions
+                if store.isOn {
+                    enabledBackgroundHeader
+                    opacityRow
+                    enabledActions
+                } else {
+                    compactBackgroundRow
+                }
                 if readingPick {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
@@ -1086,57 +1093,105 @@ private struct AppearanceCard: View {
     }
 
     private var themeRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 4) {
             ForEach(themeOptions) { option in
+                let selected = themeMode == option.id
                 Button {
                     themeMode = option.id
                 } label: {
                     Label(option.title, systemImage: option.icon)
-                        .font(UI.row(themeMode == option.id ? .semibold : .regular))
+                        .font(.system(size: 14, weight: selected ? .semibold : .medium))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(
-                            themeMode == option.id
-                                ? Color.blue.opacity(0.14)
-                                : Color(uiColor: .secondarySystemFill),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(themeMode == option.id ? Color.blue : Color.secondary)
+                        .padding(.vertical, 9)
+                        .background {
+                            Capsule()
+                                .fill(selected
+                                      ? (scheme == .dark ? Color.blue.opacity(0.24) : Color(.systemBackground))
+                                      : Color.clear)
+                                .shadow(color: Color.black.opacity(selected ? (scheme == .dark ? 0.25 : 0.08) : 0),
+                                        radius: 4, y: 1)
+                        }
+                        .foregroundStyle(selected ? Color.blue : Color.secondary)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
         }
+        .padding(4)
+        .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+        .animation(.easeInOut(duration: 0.18), value: themeMode)
     }
 
-    private var header: some View {
+    private var compactBackgroundRow: some View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color(uiColor: .secondarySystemFill))
-                if store.isOn, let thumb = store.thumbnail {
+                Image(systemName: "photo")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(width: 42, height: 42)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("自定义背景")
+                    .font(.system(size: 15, weight: .medium))
+                Text("支持照片裁切与透明度")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                startPicking()
+            } label: {
+                Text("选择图片")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.blue)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color.blue.opacity(0.14), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var enabledBackgroundHeader: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemFill))
+                if let thumb = store.thumbnail {
                     Image(uiImage: thumb)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: 54, height: 54)
+                        .frame(width: 46, height: 46)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 } else {
                     Image(systemName: "photo")
-                        .font(.system(size: 18, weight: .medium))
+                        .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(.tertiary)
                 }
             }
-            .frame(width: 54, height: 54)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(store.isOn ? "自定义背景" : "默认背景")
-                    .font(.system(size: 15, weight: .medium))
-                Text(store.isOn
-                     ? "已按整屏比例裁好，壁纸原图铺满"
-                     : "选一张照片铺在页面最底下，可以自己裁")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 46, height: 46)
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
             }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("自定义背景")
+                    .font(.system(size: 15, weight: .medium))
+                Text("壁纸已铺满 · 卡片透明度 \(Int((store.opacity * 100).rounded()))%")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+
             Spacer(minLength: 4)
         }
     }
@@ -1146,68 +1201,42 @@ private struct AppearanceCard: View {
     private var opacityRow: some View {
         HStack(spacing: 10) {
             Text("卡片透明度")
-                .font(.system(size: 15))
+                .font(.system(size: 14))
                 .fixedSize()
-            // v2.4.5：系统 Slider 拖到两端会露出轨道断头，换成自绘。
-            // `setOpacity` 每帧写 UserDefaults，背景和卡片因此保持实时跟着动。
             OpacitySlider(value: Binding(get: { store.opacity },
                                          set: { store.setOpacity($0) }))
             Text("\(Int((store.opacity * 100).rounded()))%")
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 40, alignment: .trailing)
+                .frame(width: 38, alignment: .trailing)
         }
     }
 
-    @ViewBuilder private var actions: some View {
-        if store.isOn {
-            // 三个等宽：换图 / 重裁 / 移除。以前「调整」和「移除」挤在一起，
-            // 用户挑完图发现框歪了却没地方改，只能删了重选。
-            HStack(spacing: 8) {
-                Button {
-                    startPicking()
-                } label: {
-                    actionLabel("更换", icon: "photo.on.rectangle",
-                                tint: .blue, fill: Color.blue.opacity(0.14))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    openAdjuster()
-                } label: {
-                    actionLabel("调整", icon: "crop",
-                                tint: .blue, fill: Color.blue.opacity(0.14))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    store.remove()
-                    pickError = nil
-                } label: {
-                    actionLabel("移除", icon: "trash",
-                                tint: .secondary,
-                                fill: Color(uiColor: .secondarySystemFill))
-                }
-                .buttonStyle(.plain)
-            }
-        } else {
+    private var enabledActions: some View {
+        HStack(spacing: 8) {
             Button {
                 startPicking()
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "photo.on.rectangle")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("选择图片")
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                .background(
-                    Color.blue.opacity(0.14),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-                .foregroundStyle(.blue)
-                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                actionLabel("更换", icon: "photo.on.rectangle",
+                            tint: .blue, fill: Color.blue.opacity(0.14))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                openAdjuster()
+            } label: {
+                actionLabel("调整", icon: "crop",
+                            tint: .blue, fill: Color.blue.opacity(0.14))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                store.remove()
+                pickError = nil
+            } label: {
+                actionLabel("移除", icon: "trash",
+                            tint: .secondary,
+                            fill: Color(uiColor: .secondarySystemFill))
             }
             .buttonStyle(.plain)
         }
@@ -1222,13 +1251,13 @@ private struct AppearanceCard: View {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
             Text(title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 11)
-        .background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.vertical, 9)
+        .background(fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .foregroundStyle(tint)
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - 挑新图（系统选择器）
