@@ -158,11 +158,7 @@ struct SettingsView: View {
 
                     Circle()
                         .fill(statusColor)
-                        .frame(width: 12, height: 12)
-                        .overlay {
-                            Circle()
-                                .strokeBorder(Color(.secondarySystemGroupedBackground), lineWidth: 2)
-                        }
+                        .frame(width: 10, height: 10)
                         .offset(x: 2, y: 2)
                 }
                 .accessibilityElement(children: .ignore)
@@ -1063,9 +1059,8 @@ private struct AppearanceCard: View {
                 themeRow
                 CardRule()
                 if store.isOn {
-                    enabledBackgroundHeader
+                    enabledBackgroundPanel
                     opacityRow
-                    enabledActions
                 } else {
                     compactBackgroundRow
                 }
@@ -1178,40 +1173,70 @@ private struct AppearanceCard: View {
         }
     }
 
-    private var enabledBackgroundHeader: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemFill))
-                if let thumb = store.thumbnail {
-                    Image(uiImage: thumb)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 46, height: 46)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                } else {
+    private var enabledBackgroundPanel: some View {
+        HStack(alignment: .center, spacing: 12) {
+            if let thumb = store.thumbnail {
+                Image(uiImage: thumb)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 64, maxHeight: 84)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.8)
+                    }
+                    .shadow(color: Color.black.opacity(0.14), radius: 4, y: 1)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemFill))
                     Image(systemName: "photo")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(.tertiary)
                 }
-            }
-            .frame(width: 46, height: 46)
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+                .frame(width: 42, height: 76)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("自定义背景")
-                    .font(.system(size: 15, weight: .medium))
-                Text("壁纸已铺满 · 卡片透明度 \(Int((store.opacity * 100).rounded()))%")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("自定义背景")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("壁纸已铺满 · 卡片透明度 \(Int((store.opacity * 100).rounded()))%")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
 
-            Spacer(minLength: 4)
+                HStack(spacing: 6) {
+                    Button {
+                        startPicking()
+                    } label: {
+                        actionLabel("更换", icon: "photo.on.rectangle",
+                                    tint: .blue, fill: Color.blue.opacity(0.14))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        openAdjuster()
+                    } label: {
+                        actionLabel("调整", icon: "crop",
+                                    tint: .blue, fill: Color.blue.opacity(0.14))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.remove()
+                        pickError = nil
+                    } label: {
+                        actionLabel("移除", icon: "trash",
+                                    tint: .secondary,
+                                    fill: Color(uiColor: .secondarySystemFill))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 
@@ -1231,52 +1256,22 @@ private struct AppearanceCard: View {
         }
     }
 
-    private var enabledActions: some View {
-        HStack(spacing: 8) {
-            Button {
-                startPicking()
-            } label: {
-                actionLabel("更换", icon: "photo.on.rectangle",
-                            tint: .blue, fill: Color.blue.opacity(0.14))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                openAdjuster()
-            } label: {
-                actionLabel("调整", icon: "crop",
-                            tint: .blue, fill: Color.blue.opacity(0.14))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                store.remove()
-                pickError = nil
-            } label: {
-                actionLabel("移除", icon: "trash",
-                            tint: .secondary,
-                            fill: Color(uiColor: .secondarySystemFill))
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
     /// 三个小动作按钮的统一外观：图标 + 两字标题，等宽。
     private func actionLabel(_ title: String,
                              icon: String,
                              tint: Color,
                              fill: Color) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
             Text(title)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 9)
-        .background(fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, 8)
+        .background(fill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .foregroundStyle(tint)
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     // MARK: - 挑新图（系统选择器）
