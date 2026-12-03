@@ -208,39 +208,33 @@ struct OverviewView: View {
 
     private var flashContent: some View {
         let info = model.flashInfo
-        // 首帧不写「正在读取闪存信息…」：那句话本身占 30pt，数据一到换成 118pt 的
-        // 圆环 + 三行，整张卡「长高」，下面所有卡一起往下跳。改成同高的占位。
         return LoadedSwap(loaded: model.flashLoaded) {
             if info.hasData {
                 VStack(alignment: .leading, spacing: 12) {
-                    // 和 CPU / 内存同一套圆环：中间是已用百分比，
-                    // 右边只留「已用 / 剩余」两个数字加总容量，
-                    // 不再把闪存拆成系统、应用、可用三段去讲。
+                    // 对齐官方 FlashCard：双段环形图展示系统（只读固件/内核）+ 应用（可写分区）+ 可用，
+                    // 总容量取自路由器真实硬件容量，中心展示总占用率与总容量。
                     HStack(alignment: .center, spacing: 16) {
-                        RingGauge(
-                            percent: info.usedFraction * 100,
-                            accent: flashTone(info.usedFraction),
-                            diameter: 98,
-                            caption: "已用",
-                            lineWidth: 11,
-                            track: flashTrack
-                        )
+                        FlashRingGauge(info: info, track: flashTrack, warningTone: flashTone(info.usedFraction))
 
-                        VStack(spacing: 11) {
-                            flashRow("已用", bytes: info.usedBytes,
-                                     color: flashTone(info.usedFraction))
-                            flashRow("剩余", bytes: info.available,
-                                     color: flashTrackDot)
-                            CardRule()
-                            HStack(spacing: 6) {
-                                Text("总容量")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                Spacer(minLength: 4)
-                                Text(formatFlashBytes(info.total))
-                                    .font(.system(size: 12, weight: .medium))
-                                    .monospacedDigit()
-                            }
+                        VStack(spacing: 12) {
+                            flashDetailRow(
+                                "系统",
+                                bytes: info.systemUsed,
+                                fraction: info.systemFraction,
+                                color: .blue
+                            )
+                            flashDetailRow(
+                                "应用",
+                                bytes: info.appUsed,
+                                fraction: info.appFraction,
+                                color: .teal
+                            )
+                            flashDetailRow(
+                                "可用",
+                                bytes: info.available,
+                                fraction: info.availableFraction,
+                                color: flashTrackDot
+                            )
                         }
                     }
 
@@ -264,36 +258,30 @@ struct OverviewView: View {
                 Text("读不到闪存容量")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 98, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
             }
         } placeholder: {
             flashSkeleton
         }
     }
 
-    /// 闪存卡的占位：左边一个空环、右边三行灰条，和真实内容的骨架一致。
+    /// 闪存卡的占位：左边一个空环、右边三行灰条，和真实内容的骨架高度一致。
     private var flashSkeleton: some View {
         HStack(alignment: .center, spacing: 16) {
             Circle()
                 .stroke(Color.primary.opacity(0.08), lineWidth: 11)
-                .frame(width: 98, height: 98)
+                .frame(width: 104, height: 104)
 
-            VStack(spacing: 11) {
-                flashSkeletonRow(labelWidth: 28, valueWidth: 64)
-                flashSkeletonRow(labelWidth: 28, valueWidth: 84)
-                CardRule()
-                HStack(spacing: 6) {
-                    SkeletonBar(width: 36, height: 11)
-                    Spacer(minLength: 4)
-                    SkeletonBar(width: 56, height: 12)
-                }
-                .frame(height: 15)
+            VStack(spacing: 12) {
+                flashSkeletonRow(labelWidth: 28, valueWidth: 88)
+                flashSkeletonRow(labelWidth: 28, valueWidth: 88)
+                flashSkeletonRow(labelWidth: 28, valueWidth: 88)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 98, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
     }
 
-    /// 一行「圆点 + 左标签 + 右数值」的占位，与 `flashRow` 15pt 数值行同高。
+    /// 一行「圆点 + 左标签 + 右数值」的占位，与 `flashDetailRow` 高度对齐。
     private func flashSkeletonRow(labelWidth: CGFloat, valueWidth: CGFloat) -> some View {
         HStack(spacing: 7) {
             Circle()
@@ -306,13 +294,15 @@ struct OverviewView: View {
         .frame(height: 18)
     }
 
-    /// 闪存的一行：色点 → 名称 → 容量数字。
-    ///
-    /// v1.28.30 起「剩余」不再画空心圈：圆环剩下的那一段是实打实的一块灰，
-    /// 图例却是灰色空心圈，两处各画各的（用户：「剩余颜色跟剩余的图例对不上」）。
-    /// 现在圆环轨道和这个点共用同一族灰，只按面积差一档（见 flashTrack / flashTrackDot）。
-    private func flashRow(_ title: String, bytes: UInt64, color: Color) -> some View {
-        HStack(spacing: 7) {
+    /// 闪存分段明细行：色点 → 名称 → 容量数字 + 占比。
+    private func flashDetailRow(
+        _ title: String,
+        bytes: UInt64,
+        fraction: Double,
+        color: Color
+    ) -> some View {
+        let pct = Int((fraction * 100).rounded())
+        return HStack(spacing: 7) {
             Circle()
                 .fill(color)
                 .frame(width: 8, height: 8)
@@ -321,13 +311,21 @@ struct OverviewView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
-            Text(formatFlashBytes(bytes))
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(formatFlashBytes(bytes))
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                Text("\(pct)%")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 30, alignment: .trailing)
+            }
         }
     }
 
@@ -983,6 +981,63 @@ private struct RingGauge: View {
             }
         }
         .frame(width: diameter, height: diameter)
+    }
+}
+
+/// 闪存双段环形图：底轨代表可用空间，第一段蓝色代表系统占用（只读固件/内核），
+/// 第二段青色代表应用占用（可写分区）；中心展示总占用率与总容量。
+private struct FlashRingGauge: View {
+    let info: FlashInfo
+    let track: Color
+    let warningTone: Color
+
+    var body: some View {
+        let sysEnd = max(0, min(1, info.systemFraction))
+        let appEnd = max(sysEnd, min(1, sysEnd + info.appFraction))
+        let pct = Int((info.usedFraction * 100).rounded())
+
+        ZStack {
+            Circle()
+                .stroke(track, lineWidth: 11)
+
+            if sysEnd > 0 {
+                Circle()
+                    .trim(from: 0, to: sysEnd)
+                    .stroke(
+                        Color.blue,
+                        style: StrokeStyle(lineWidth: 11, lineCap: .butt)
+                    )
+                    .rotationEffect(.degrees(-90))
+            }
+
+            if appEnd > sysEnd {
+                Circle()
+                    .trim(from: sysEnd, to: appEnd)
+                    .stroke(
+                        Color.teal,
+                        style: StrokeStyle(lineWidth: 11, lineCap: .butt)
+                    )
+                    .rotationEffect(.degrees(-90))
+            }
+
+            VStack(spacing: 2) {
+                Text("\(pct)%")
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(info.usedFraction >= 0.90 ? warningTone : Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                Text("共 \(formatFlashBytes(info.total))")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .padding(.horizontal, 12)
+        }
+        .frame(width: 104, height: 104)
     }
 }
 

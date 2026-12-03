@@ -378,8 +378,13 @@ struct LoginView: View {
                 label = profile.label
                 host = profile.host
                 port = String(profile.port)
-                officialPort = String(profile.officialPortValue)
-                luciPort = String(profile.webPortValue)
+                if profile.portsExplicit == true {
+                    officialPort = profile.configuredOfficialPort.map(String.init) ?? ""
+                    luciPort = profile.configuredLuciPort.map(String.init) ?? ""
+                } else {
+                    officialPort = String(profile.officialPortValue)
+                    luciPort = String(profile.webPortValue)
+                }
                 user = profile.user
                 password = KeychainStore.loadPassword(
                     account: KeychainStore.passwordAccount(for: profile)
@@ -452,11 +457,11 @@ struct LoginView: View {
             }
             formDivider
 
-            // v3.6.3：网页后台拆成两行。GL 固件的 80 是官方后台、LuCI 通常在 8080，
-            // 以前只有一个「网页端口」，填了 80 就永远进不了 LuCI。
-            // 两个都留空也能连：空值按 80 / 8080 存，之后在「编辑连接」里还能改。
+            // v3.6.3：网页后台拆成两行。GL 固件的 80 是官方后台、LuCI 通常在 8080；
+            // v3.8.2：官方端口和 LuCI 端口允许只填一项，留空的后台将不在设置页提供入口；
+            // 若只填一项，点「打开网页后台」会直接跳转，不再弹出选择浮层。
             inputRow("官方端口") {
-                TextField("80", text: $officialPort)
+                TextField("80（可留空）", text: $officialPort)
                     .keyboardType(.numberPad)
                     .submitLabel(.next)
                     .focused($focused, equals: .officialPort)
@@ -465,7 +470,7 @@ struct LoginView: View {
             formDivider
 
             inputRow("LuCI 端口") {
-                TextField("8080", text: $luciPort)
+                TextField("8080（可留空）", text: $luciPort)
                     .keyboardType(.numberPad)
                     .submitLabel(.next)
                     .focused($focused, equals: .luciPort)
@@ -576,11 +581,10 @@ struct LoginView: View {
     private func connect() {
         focused = nil
         LocalNetworkPermission.shared.request()
-        // 端口留空或乱填都按默认走：SSH 22 / 官方 80 / LuCI 8080。越界值在这里夹掉，
-        // 免得写进 profile 之后网页后台拼出一个打不开的 URL。
-        let sshPort = min(max(Int(port) ?? 22, 1), 65535)
-        let official = min(max(Int(officialPort) ?? 80, 1), 65535)
-        let luci = min(max(Int(luciPort) ?? 8080, 1), 65535)
+        // SSH 留空按默认 22；官方 / LuCI 端口允许留空表示不启用，只填一项时设置页直接跳转。
+        let sshPort = min(max(Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22, 1), 65535)
+        let official = parseOptionalPort(officialPort)
+        let luci = parseOptionalPort(luciPort)
         Task {
             await model.connect(
                 host: host,
@@ -592,5 +596,11 @@ struct LoginView: View {
                 officialPort: official
             )
         }
+    }
+
+    private func parseOptionalPort(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let value = Int(trimmed) else { return nil }
+        return min(max(value, 1), 65535)
     }
 }

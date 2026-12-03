@@ -985,7 +985,7 @@ private struct ProxyConfigCenterView: View {
     }
 
     var body: some View {
-        ScrollView {
+        VStack(spacing: 0) {
             VStack(spacing: UI.cardSpacing) {
                 ProxyConfigModeBar(
                     tab: $tab,
@@ -997,20 +997,38 @@ private struct ProxyConfigCenterView: View {
                     NoticeRow(notice: notice)
                         .cardSurface(horizontal: 14, top: 11, bottom: 11)
                 }
-
-                switch tab {
-                case .configs:
-                    configsPage
-                case .subscriptions:
-                    subscriptionsPage
-                }
             }
             .padding(.horizontal, UI.pagePadding)
             .padding(.top, 12)
-            .padding(.bottom, 44)
-            .background(ScrollBounceTuning())
+            .padding(.bottom, 10)
+
+            TabView(selection: $tab) {
+                ScrollView {
+                    VStack(spacing: UI.cardSpacing) {
+                        configsPage
+                    }
+                    .padding(.horizontal, UI.pagePadding)
+                    .padding(.top, 4)
+                    .padding(.bottom, 44)
+                    .background(ScrollBounceTuning())
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .tag(ProxyConfigTab.configs)
+
+                ScrollView {
+                    VStack(spacing: UI.cardSpacing) {
+                        subscriptionsPage
+                    }
+                    .padding(.horizontal, UI.pagePadding)
+                    .padding(.top, 4)
+                    .padding(.bottom, 44)
+                    .background(ScrollBounceTuning())
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .tag(ProxyConfigTab.subscriptions)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
         }
-        .scrollBounceBehavior(.basedOnSize)
         .themedScrollBackground()
         .primaryButtons()
         .navigationTitle("代理配置")

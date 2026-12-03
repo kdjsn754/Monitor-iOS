@@ -60,7 +60,9 @@ enum RouterWebKind: String, CaseIterable, Identifiable {
 
     /// 浮层里那行小字：告诉用户这一项会打开哪个地址。
     func address(for profile: RouterProfile) -> String {
-        let port = self == .official ? profile.officialPortValue : profile.webPortValue
+        let port = self == .official
+            ? (profile.configuredOfficialPort ?? profile.officialPortValue)
+            : (profile.configuredLuciPort ?? profile.webPortValue)
         return "\(profile.host):\(port)"
     }
 }
@@ -82,20 +84,46 @@ struct RouterProfile: Codable, Identifiable, Equatable {
     /// 老配置里没有这个键（解码后是 nil），`loadProfiles()` 会把旧的
     /// `webPort` 搬过来一次——见那里的迁移注释。
     var officialPort: Int? = nil
+    /// v3.8.2+ 标记连接是否已明确配置网页端口（区分“用户刻意留空”与“老配置缺省”）。
+    /// 老版本保存的配置解码后为 nil，迁移一次后置为 true。
+    var portsExplicit: Bool? = nil
 
     var title: String { label.isEmpty ? host : label }
     var subtitle: String { "\(user)@\(host):\(port)" }
 
+    /// 用户显式配置的有效官方网页端口（留空或无效时返回 nil）。
+    var configuredOfficialPort: Int? {
+        guard let officialPort, (1...65535).contains(officialPort) else { return nil }
+        return officialPort
+    }
+
+    /// 用户显式配置的有效 LuCI 网页端口（留空或无效时返回 nil）。
+    var configuredLuciPort: Int? {
+        guard let webPort, (1...65535).contains(webPort) else { return nil }
+        return webPort
+    }
+
+    /// 已配置的网页后台列表（按官方、LuCI 顺序）：
+    /// - 新配置（`portsExplicit == true`）：只包含用户实际填写了端口的后台，支持只填一项或两项都留空。
+    /// - 老配置（`portsExplicit == nil`）：沿用老逻辑，默认两项都可用，由缺省端口兜底。
+    var configuredWebKinds: [RouterWebKind] {
+        if portsExplicit == true {
+            var kinds: [RouterWebKind] = []
+            if configuredOfficialPort != nil { kinds.append(.official) }
+            if configuredLuciPort != nil { kinds.append(.luci) }
+            return kinds
+        }
+        return [.official, .luci]
+    }
+
     /// LuCI 端口，缺省 8080 —— GL 固件把官方后台占在 80，LuCI 通常挪到 8080。
     var webPortValue: Int {
-        guard let webPort, (1...65535).contains(webPort) else { return 8080 }
-        return webPort
+        configuredLuciPort ?? 8080
     }
 
     /// 官方后台端口，缺省 80。
     var officialPortValue: Int {
-        guard let officialPort, (1...65535).contains(officialPort) else { return 80 }
-        return officialPort
+        configuredOfficialPort ?? 80
     }
 }
 
@@ -1424,6 +1452,25 @@ struct FlashInfo {
 
     var usedFraction: Double {
         total > 0 ? min(1, Double(usedBytes) / Double(total)) : 0
+    }
+
+    /// 系统只读分区及引导占用比例（`systemUsed / total`）。
+    var systemFraction: Double {
+        guard total > 0 else { return 0 }
+        return min(1, Double(systemUsed) / Double(total))
+    }
+
+    /// 用户可写分区（应用 / 插件 / 配置）占用比例（`appUsed / total`）。
+    var appFraction: Double {
+        guard total > 0 else { return 0 }
+        let remainAfterSystem = max(0, 1.0 - systemFraction)
+        return min(remainAfterSystem, Double(appUsed) / Double(total))
+    }
+
+    /// 剩余可用空间比例（`available / total`）。
+    var availableFraction: Double {
+        guard total > 0 else { return 0 }
+        return max(0, min(1, Double(available) / Double(total)))
     }
 }
 

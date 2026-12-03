@@ -462,8 +462,8 @@ final class AppModel {
     /// 两个网页后台端口分开传（v3.6.3）：`webPort` 是 LuCI、`officialPort` 是官方后台。
     /// 都给了默认值，老调用点（只往下传一个端口）不会因为少一个参数就编译不过。
     func connect(host: String, port: Int, user: String, password: String,
-                 label: String = "", webPort: Int = 8080,
-                 officialPort: Int = 80) async {
+                 label: String = "", webPort: Int? = 8080,
+                 officialPort: Int? = 80) async {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanHost.isEmpty, !password.isEmpty else {
             presentError("请填写路由器地址和密码")
@@ -478,11 +478,13 @@ final class AppModel {
             if !label.isEmpty { profile.label = label }
             profile.webPort = webPort
             profile.officialPort = officialPort
+            profile.portsExplicit = true
             profiles[index] = profile
         } else {
             profile = RouterProfile(label: label, host: cleanHost, port: port,
                                     user: user, webPort: webPort,
-                                    officialPort: officialPort)
+                                    officialPort: officialPort,
+                                    portsExplicit: true)
             profiles.append(profile)
         }
         currentProfileID = profile.id
@@ -687,14 +689,14 @@ final class AppModel {
 
     func saveNewProfile(host: String, port: Int, user: String,
                         password: String, label: String,
-                        webPort: Int = 8080, officialPort: Int = 80) async {
+                        webPort: Int? = 8080, officialPort: Int? = 80) async {
         await connect(host: host, port: port, user: user, password: password,
                       label: label, webPort: webPort, officialPort: officialPort)
     }
 
     func updateProfile(_ profile: RouterProfile, host: String, port: Int,
                        user: String, password: String, label: String,
-                       webPort: Int, officialPort: Int) async {
+                       webPort: Int?, officialPort: Int?) async {
         guard let index = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
         var updated = profiles[index]
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -704,6 +706,7 @@ final class AppModel {
         updated.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.webPort = webPort
         updated.officialPort = officialPort
+        updated.portsExplicit = true
         profiles[index] = updated
         currentProfileID = updated.id
         saveProfiles()
@@ -722,13 +725,21 @@ final class AppModel {
         )
     }
 
-    /// 网页后台的地址（v3.6.3：按要进的那一种算端口）。
+    /// 网页后台的地址（v3.8.2：若连接显式只填了一侧端口，未填的一侧返回 nil）。
     ///
     /// 官方后台与 LuCI 在同一台机器上只是端口不同，路径都是 `/`
     /// （LuCI 的 `/` 会自己 302 到 `/cgi-bin/luci`）。
     func routerWebURL(_ kind: RouterWebKind) -> URL? {
         guard let profile = currentProfile else { return nil }
-        let port = kind == .official ? profile.officialPortValue : profile.webPortValue
+        let port: Int
+        if profile.portsExplicit == true {
+            guard let configured = (kind == .official ? profile.configuredOfficialPort : profile.configuredLuciPort) else {
+                return nil
+            }
+            port = configured
+        } else {
+            port = kind == .official ? profile.officialPortValue : profile.webPortValue
+        }
         return URL(string: "http://\(profile.host):\(port)/")
     }
 
@@ -5512,6 +5523,7 @@ private struct NetVap {
     }
 
     private func updateFlash(_ text: String) {
+        var hwTotal: UInt64 = 0
         var romTotal: UInt64 = 0
         var romUsed: UInt64 = 0
         var fsTotal: UInt64 = 0
@@ -5521,6 +5533,10 @@ private struct NetVap {
         for line in text.split(separator: "\n") {
             let fields = splitFields(line)
             switch fields.first ?? "" {
+            case "HW" where fields.count >= 2:
+                if let bytes = UInt64(fields[1]), bytes >= 1024 * 1024 {
+                    hwTotal = bytes
+                }
             case "ROM" where fields.count >= 3:
                 romTotal = (UInt64(fields[1]) ?? 0) * 1024
                 romUsed = (UInt64(fields[2]) ?? 0) * 1024
@@ -5540,10 +5556,26 @@ private struct NetVap {
             fsAvail = 0
         }
 
+        if hwTotal > 0 {
+            // 对齐 GL.iNet 官方 FlashCard 与后端 system.get_status 算法：
+            // 物理总容量来自 /proc/gl-hw-info/flash_size（例如 512 MB = 536870912）；
+            // 应用已用取 `/` 分区已用，可用空间取 `/` 分区剩余，其余差值归为系统（内核+只读固件+引导），
+            // 保证 系统 + 应用 + 可用 == 物理总容量（如 174.2 + 106.6 + 231.2 = 512 MB）。
+            let app = min(hwTotal, fsUsed)
+            let remainAfterApp = hwTotal - app
+            let avail = min(remainAfterApp, fsAvail)
+            let sys = remainAfterApp - avail
+            flashInfo = FlashInfo(
+                total: hwTotal,
+                systemUsed: sys,
+                appUsed: app,
+                available: avail
+            )
+            return
+        }
+
         let used = romUsed &+ fsUsed
-        // 总容量只按系统真实看得见的两块算：只读固件 + 可写分区（已用 + 剩余）。
-        // 不再用「squashfs 镜像 + overlay 分区总量」相加，也不再读 /proc/mtd ——
-        // 那条路上同一段闪存会被算两遍，读出来比物理容量还大。
+        // 兜底（非 GL 固件无 /proc/gl-hw-info/flash_size 时）：按只读固件 + 可写分区计算。
         var capacity = used &+ fsAvail
         if capacity == 0 {
             // 两个 df 都没读到内容：退回只读固件自身的容量，总比显示 0 强。
@@ -5934,10 +5966,13 @@ private struct NetVap {
         // GL 固件的 80 是官方后台，所以把这个值搬去 `officialPort`（保持「点按钮
         // 打开的就是原来那一页」），LuCI 回到默认 8080。只搬一次：搬完
         // `officialPort` 就有值了，下次启动这条分支不再命中。
-        // 新建 / 编辑连接时两个端口一律显式写回，所以 nil 只可能是老配置。
+        // v3.8.2：加 `portsExplicit != true` 保护，避免用户在新版刻意清空官方端口并只留
+        // LuCI 端口后，下次启动被误当作老配置迁移到官方端口。
         var migrated = false
         profiles = decoded.map { stored in
-            guard stored.officialPort == nil, let legacy = stored.webPort else { return stored }
+            guard stored.portsExplicit != true,
+                  stored.officialPort == nil,
+                  let legacy = stored.webPort else { return stored }
             var moved = stored
             moved.officialPort = (1...65535).contains(legacy) ? legacy : 80
             moved.webPort = nil
@@ -6429,12 +6464,12 @@ private extension AppModel {
 
             """
         case .flash:
-            // /rom 是只读 squashfs（df 的 Used 就是整块固件），/ 是 overlayfs
-            // （等于可写分区）。只取这两行，不再读 /proc/mtd：那里既有整块固件分区、
-            // 又有从它切出来的子分区（kernel / rootfs / rootfs_data），求和在不少机型上
-            // 会把同一段空间算两遍，512 MB 的机器能读出 1 GB 来。
+            // GL 固件通过 /proc/gl-hw-info/flash_size 提供真实物理闪存总字节数（如 512 MB = 536870912）；
+            // 再配合 /rom 与 / 的 df -k 输出即可完整对齐官方 FlashCard（系统 / 应用 / 可用）口径，
+            // 非 GL 固件无该节点时自动回退到 df 估算。
             return """
             echo @@FLASH
+            [ -r /proc/gl-hw-info/flash_size ] && echo "HW $(cat /proc/gl-hw-info/flash_size 2>/dev/null)"
             df -k /rom / 2>/dev/null | awk 'NR>1{if($NF=="/rom")print "ROM",$2,$3; else if($NF=="/")print "ROOT",$2,$3,$4}'
             true
 
@@ -6822,15 +6857,24 @@ func splitBytes(_ value: Double) -> (number: String, unit: String) {
     return (String(format: index == 0 ? "%.0f" : "%.1f", number), units[index])
 }
 
-/// 闪存容量：单位规则和 `formatBytes` 完全一致，只有一处不同——
-/// 不到 1 MB 时取整显示（`512 KB`，不带小数），因为闪存剩余很少掉到这个量级，
-/// 真掉到了也没人关心 0.1 KB。之前这里把 GB / MB 两档又抄了一遍，纯属重复。
+/// 闪存容量格式：不到 1 MB 取整显示 KB；MB/GB 整数值（如 512.0 MB、1.0 GB）自动省略 `.0`。
 func formatFlashBytes(_ value: UInt64) -> String {
     let bytes = Double(value)
-    guard bytes >= 1024 * 1024 else {
+    if bytes < 1024 * 1024 {
         return String(format: "%.0f KB", bytes / 1024)
     }
-    return formatBytes(bytes)
+    let units = ["MB", "GB", "TB"]
+    var number = bytes / (1024 * 1024)
+    var index = 0
+    while number >= 1024 && index < units.count - 1 {
+        number /= 1024
+        index += 1
+    }
+    let rounded = number.rounded()
+    if abs(number - rounded) < 0.05 {
+        return String(format: "%.0f %@", rounded, units[index])
+    }
+    return String(format: "%.1f %@", number, units[index])
 }
 
 func formatSpeed(_ value: Double) -> String {

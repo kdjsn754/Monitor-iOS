@@ -207,12 +207,17 @@ struct SettingsView: View {
             }
 
             Button {
-                showPanelChoice = true
+                let kinds = configuredWebKinds
+                if kinds.count == 1, let only = kinds.first {
+                    openWebPanel(only)
+                } else if kinds.count > 1 {
+                    showPanelChoice = true
+                }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "globe")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("打开路由器网页后台")
+                    Text(webButtonTitle)
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -238,8 +243,19 @@ struct SettingsView: View {
         .cardSurface()
     }
 
+    private var configuredWebKinds: [RouterWebKind] {
+        model.currentProfile?.configuredWebKinds ?? []
+    }
+
     private var canOpenWeb: Bool {
-        model.currentProfile != nil
+        model.currentProfile != nil && !configuredWebKinds.isEmpty
+    }
+
+    private var webButtonTitle: String {
+        if configuredWebKinds.count == 1, let only = configuredWebKinds.first {
+            return only == .official ? "打开官方网页后台" : "打开 LuCI 网页后台"
+        }
+        return "打开路由器网页后台"
     }
 
     private var routerTitle: String {
@@ -248,13 +264,21 @@ struct SettingsView: View {
         return model.connectionName(for: profile)
     }
 
-    /// 参考图那行：`root@192.168.8.1:22 · 官方 80 · LuCI 8080`。
+    /// 参考图那行：`root@192.168.8.1:22 · 官方 80 · LuCI 8080`（仅展示已填端口）。
     private var routerSubtitle: String {
         guard let profile = model.currentProfile else {
             return "点「新建连接」填地址和密码"
         }
-        return "\(profile.user)@\(profile.host):\(profile.port) · 官方 \(profile.officialPortValue)"
-            + " · LuCI \(profile.webPortValue)"
+        var parts = ["\(profile.user)@\(profile.host):\(profile.port)"]
+        for kind in profile.configuredWebKinds {
+            switch kind {
+            case .official:
+                parts.append("官方 \(profile.configuredOfficialPort ?? profile.officialPortValue)")
+            case .luci:
+                parts.append("LuCI \(profile.configuredLuciPort ?? profile.webPortValue)")
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// 三个等宽方块按钮：图标在上、文字在下。
@@ -1363,8 +1387,18 @@ private struct ConnectionEditorView: View {
         _label = State(initialValue: profile?.label ?? "")
         _host = State(initialValue: profile?.host ?? "")
         _port = State(initialValue: String(profile?.port ?? 22))
-        _officialPort = State(initialValue: String(profile?.officialPortValue ?? 80))
-        _luciPort = State(initialValue: String(profile?.webPortValue ?? 8080))
+        if let profile {
+            if profile.portsExplicit == true {
+                _officialPort = State(initialValue: profile.configuredOfficialPort.map(String.init) ?? "")
+                _luciPort = State(initialValue: profile.configuredLuciPort.map(String.init) ?? "")
+            } else {
+                _officialPort = State(initialValue: String(profile.officialPortValue))
+                _luciPort = State(initialValue: String(profile.webPortValue))
+            }
+        } else {
+            _officialPort = State(initialValue: "80")
+            _luciPort = State(initialValue: "8080")
+        }
         _user = State(initialValue: profile?.user ?? "root")
         _password = State(initialValue: profile.flatMap {
             KeychainStore.loadPassword(account: KeychainStore.passwordAccount(for: $0))
@@ -1374,7 +1408,7 @@ private struct ConnectionEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("连接信息") {
+                Section {
                     TextField("连接名称（可选）", text: $label)
                         .adaptiveRowBackground()
                     TextField("路由器地址", text: $host)
@@ -1384,21 +1418,20 @@ private struct ConnectionEditorView: View {
                     TextField("SSH 端口", text: $port)
                         .keyboardType(.numberPad)
                         .adaptiveRowBackground()
-                    // v3.6.3：两个网页后台端口分开填。
-                    // GL 固件的 80 是官方后台，LuCI 通常 8080；以前共用一个数字，
-                    // 结果「打开网页后台」只能进其中一边。
+                    // v3.8.2：两个网页后台端口允许只填一项或留空；
+                    // 仅填一项时，设置页按钮直接打开该后台，不再弹窗二选一。
                     LabeledContent("官方后台端口") {
-                        TextField("80", text: $officialPort)
+                        TextField("80（可留空）", text: $officialPort)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 110)
+                            .frame(maxWidth: 130)
                     }
                     .adaptiveRowBackground()
                     LabeledContent("LuCI 后台端口") {
-                        TextField("8080", text: $luciPort)
+                        TextField("8080（可留空）", text: $luciPort)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 110)
+                            .frame(maxWidth: 130)
                     }
                     .adaptiveRowBackground()
                     TextField("用户名", text: $user)
@@ -1406,14 +1439,18 @@ private struct ConnectionEditorView: View {
                         .adaptiveRowBackground()
                     SecureField("密码", text: $password)
                         .adaptiveRowBackground()
+                } header: {
+                    Text("连接信息")
+                } footer: {
+                    Text("官方端口与 LuCI 端口可只填一项或留空；只填一项时，点「打开网页后台」会直接跳转，不再弹出选择窗。")
                 }
 
                 Section {
                     Button {
                         Task {
-                            let sshPort = min(max(Int(port) ?? 22, 1), 65535)
-                            let official = min(max(Int(officialPort) ?? 80, 1), 65535)
-                            let luci = min(max(Int(luciPort) ?? 8080, 1), 65535)
+                            let sshPort = min(max(Int(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22, 1), 65535)
+                            let official = parseOptionalPort(officialPort)
+                            let luci = parseOptionalPort(luciPort)
                             if let profile {
                                 await model.updateProfile(
                                     profile,
@@ -1468,5 +1505,11 @@ private struct ConnectionEditorView: View {
                 }
             }
         }
+    }
+
+    private func parseOptionalPort(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let value = Int(trimmed) else { return nil }
+        return min(max(value, 1), 65535)
     }
 }
