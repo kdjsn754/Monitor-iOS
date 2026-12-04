@@ -33,6 +33,8 @@ final class AppModel {
     var activityTitle: String?
     var activitySubtitle: String?
     var busy = false
+    /// 访问检查（只读延迟探测）独立于 `busy`，避免检测期间误锁配置列表等其他功能按钮。
+    var accessChecking = false
     var status = "未连接"
     var errorMessage: String?
     var stats = OverviewStats()
@@ -777,6 +779,7 @@ final class AppModel {
         connected = false
         reconnecting = false
         busy = false
+        accessChecking = false
         connecting = false
         lastConnectFailed = false
         activePassword = nil
@@ -4562,18 +4565,18 @@ private struct NetVap {
     /// - Parameter silent: 「刚拿到状态顺手跑一次」用的静默模式：不弹全屏遮罩、
     ///   失败不弹红字，只在格子里显示结果，也不打扰正在进行的轮询。
     func checkAccess(silent: Bool = false) async {
-        guard connected else { return }
+        guard connected, !accessChecking else { return }
         if silent {
             // 快速来回切标签页时不重复跑；正在跑别的操作也让路。
             if let last = lastAccessCheckAt, Date().timeIntervalSince(last) < 15 { return }
             if busy { return }
             // 先让这一轮的数据落到界面上，再去跑检测。
             try? await Task.sleep(for: .milliseconds(1200))
-            guard connected, !Task.isCancelled else { return }
+            guard connected, !accessChecking, !Task.isCancelled else { return }
         }
         lastAccessCheckAt = Date()
-        if !silent { busy = true }
-        defer { if !silent { busy = false } }
+        accessChecking = true
+        defer { accessChecking = false }
 
         do {
             let sections = parseSections(try await execute(accessCommand))

@@ -1013,7 +1013,6 @@ private enum BackgroundRoute: Identifiable {
 /// `model` 的变化接回了 body。
 private struct AppearanceCard: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.colorScheme) private var scheme
     // v1.28.26：默认值从 "system" 改成 "light"——「跟随系统」这个选项已经删了，
     // 新装用户不该落在一个界面上不存在的状态上。老用户的 "system" 由 RootView 迁移。
     @AppStorage("themeMode") private var themeMode = "light"
@@ -1119,11 +1118,11 @@ private struct AppearanceCard: View {
                         .padding(.vertical, 9)
                         .background {
                             Capsule()
-                                .fill(selected
-                                      ? (scheme == .dark ? Color.blue.opacity(0.24) : Color(.systemBackground))
-                                      : Color.clear)
-                                .shadow(color: Color.black.opacity(selected ? (scheme == .dark ? 0.25 : 0.08) : 0),
-                                        radius: 4, y: 1)
+                                .fill(selected ? Color.blue.opacity(0.16) : Color.clear)
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(selected ? Color.blue.opacity(0.28) : Color.clear, lineWidth: 0.6)
+                                }
                         }
                         .foregroundStyle(selected ? Color.blue : Color.secondary)
                         .contentShape(Capsule())
@@ -1133,7 +1132,6 @@ private struct AppearanceCard: View {
         }
         .padding(4)
         .background(Color(uiColor: .secondarySystemFill), in: Capsule())
-        .animation(.easeInOut(duration: 0.18), value: themeMode)
     }
 
     private var compactBackgroundRow: some View {
@@ -1176,16 +1174,20 @@ private struct AppearanceCard: View {
     private var enabledBackgroundPanel: some View {
         HStack(alignment: .center, spacing: 12) {
             if let thumb = store.thumbnail {
+                let aspect = thumb.size.height > 0 ? (thumb.size.width / thumb.size.height) : 0.46
+                let rawWidth = (84.0 * aspect).rounded()
+                let previewWidth = min(64, max(28, rawWidth))
+                let previewHeight = aspect > 0 ? min(84, (previewWidth / aspect).rounded()) : 84
                 Image(uiImage: thumb)
                     .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 64, maxHeight: 84)
+                    .scaledToFill()
+                    .frame(width: previewWidth, height: previewHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.8)
+                            .strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.8)
                     }
-                    .shadow(color: Color.black.opacity(0.14), radius: 4, y: 1)
+                    .shadow(color: Color.black.opacity(0.16), radius: 4, y: 1)
             } else {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)

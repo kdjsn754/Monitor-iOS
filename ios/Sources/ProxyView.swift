@@ -9,7 +9,6 @@ struct ProxyView: View {
     @State private var panelTarget: PanelTarget?
     @State private var showConfigCenter = false
     @State private var configCenterTab: ProxyConfigTab = .configs
-    @State private var isChecking = false
     /// 右上角刷新的进行中标记：只用来把按钮换成转圈、拦住连点，不参与任何数据逻辑。
     @State private var refreshing = false
 
@@ -540,7 +539,7 @@ struct ProxyView: View {
 
     private var configCenterButton: some View {
         let empty = model.ocStateLoaded && oc.configs.isEmpty
-        let dimmed = model.busy || !model.ocStateLoaded
+        let dimmed = !model.ocStateLoaded
         return Button {
             configCenterTab = empty ? .subscriptions : .configs
             showConfigCenter = true
@@ -671,19 +670,17 @@ struct ProxyView: View {
 
                 Button {
                     Task {
-                        isChecking = true
                         await model.checkAccess()
-                        isChecking = false
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        if isChecking {
+                        if model.accessChecking {
                             ProgressView().controlSize(.mini)
                         } else {
                             Image(systemName: "antenna.radiowaves.left.and.right")
                                 .font(.system(size: 11, weight: .semibold))
                         }
-                        Text(isChecking ? "检测中…" : "重新检测")
+                        Text(model.accessChecking ? "检测中…" : "重新检测")
                             .font(.system(size: 12, weight: .medium))
                     }
                     .frame(maxWidth: .infinity)
@@ -693,7 +690,7 @@ struct ProxyView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(isChecking || model.busy)
+                .disabled(model.accessChecking)
             }
         }
     }
