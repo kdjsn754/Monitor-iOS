@@ -415,7 +415,7 @@ struct SettingsView: View {
                         title: "概览卡片布局",
                         subtitle: "显示或隐藏卡片、拖动排序",
                         icon: "square.grid.2x2",
-                        tint: .teal,
+                        tint: .blue,
                         badge: nil
                     )
                 }
@@ -429,7 +429,9 @@ struct SettingsView: View {
     }
 
     private var ledControlRow: some View {
-        let iconTint = model.ledEnabled ? Color.orange : Color.secondary
+        // v3.8.13：卡片里四个图标统一用同一个蓝（用户要求），状态靠 lightbulb.fill /
+        // lightbulb.slash 区分，不再用橙色表示「已点亮」——橙色在这一行会显得像警告。
+        let iconTint = Color.blue
         let subtitle: String = {
             if model.ledBusy { return "正在应用指示灯设置…" }
             if !model.connected { return "需先连接路由器" }
@@ -489,10 +491,10 @@ struct SettingsView: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.orange.opacity(0.12))
+                        .fill(Color.blue.opacity(0.12))
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(Color.blue)
                 }
                 .frame(width: 32, height: 32)
 
