@@ -8,6 +8,7 @@ import PhotosUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model: AppModel
     @State private var confirmLogout = false
+    @State private var confirmReboot = false
     @State private var editorRoute: ConnectionEditorRoute?
     @State private var webPanelTarget: PanelTarget?
     /// v3.6.3：点「打开路由器网页后台」先弹这个，选官方后台还是 LuCI。
@@ -101,6 +102,35 @@ struct SettingsView: View {
                             }
                         }
                     }
+                } else if confirmReboot {
+                    SheetOverlay(onDismiss: { confirmReboot = false }) {
+                        SheetOverlayCard {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("重启路由器？")
+                                    .font(.system(size: 17, weight: .semibold))
+                                Text("路由器将立即重启，Wi-Fi 与当前监控连接会中断约 1–2 分钟后自动恢复。")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            HStack(spacing: 10) {
+                                SheetOverlayButton(title: "取消") { confirmReboot = false }
+                                SheetOverlayButton(title: "立即重启", tint: .orange) {
+                                    confirmReboot = false
+                                    Task { await model.rebootRouter() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .task {
+                await model.refreshLedState()
+            }
+            .onChange(of: model.connected) { _, isConnected in
+                if isConnected {
+                    Task { await model.refreshLedState() }
                 }
             }
             // v3.6.8：重新设计网页后台选择弹窗：磨砂玻璃主卡 + 双色磁贴 + 端口胶囊 + 轻圆关闭钮 + 快捷修改端口。
@@ -351,12 +381,18 @@ struct SettingsView: View {
         editorRoute = profile.map(ConnectionEditorRoute.edit) ?? .new
     }
 
-    // MARK: - 功能设置（定时任务 + 概览卡片布局）
+    // MARK: - 功能设置（指示灯 + 定时任务 + 概览卡片布局 + 重启路由器）
 
-    /// 将原两张单行空壳卡收口进同一张「功能设置」卡（v3.8.6），减少卡片碎片感。
+    /// 将原两张单行空壳卡收口进同一张「功能设置」卡（v3.8.6），减少卡片碎片感；
+    /// v3.8.12 加入「路由器指示灯」即时开关与「重启路由器」快捷操作。
     private var featuresCard: some View {
         SectionCard("功能设置", icon: "slider.horizontal.3") {
             VStack(spacing: 8) {
+                if !model.ledLoaded || model.ledSupported {
+                    ledControlRow
+                    CardRule(leading: 44)
+                }
+
                 NavigationLink {
                     ScheduleView()
                 } label: {
@@ -384,8 +420,109 @@ struct SettingsView: View {
                     )
                 }
                 .buttonStyle(.plain)
+
+                CardRule(leading: 44)
+
+                rebootControlRow
             }
         }
+    }
+
+    private var ledControlRow: some View {
+        let iconTint = model.ledEnabled ? Color.orange : Color.secondary
+        let subtitle: String = {
+            if model.ledBusy { return "正在应用指示灯设置…" }
+            if !model.connected { return "需先连接路由器" }
+            return model.ledEnabled ? "当前已点亮，点击立即熄灭" : "当前已熄灭，点击立即恢复"
+        }()
+
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(iconTint.opacity(0.12))
+                Image(systemName: model.ledEnabled ? "lightbulb.fill" : "lightbulb.slash")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(iconTint)
+            }
+            .frame(width: 32, height: 32)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("路由器指示灯")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if model.ledBusy {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            Toggle("", isOn: Binding(
+                get: { model.ledEnabled },
+                set: { newValue in
+                    Task { await model.setLedEnabled(newValue) }
+                }
+            ))
+            .labelsHidden()
+            .blueSwitch()
+            .disabled(!model.connected || model.ledBusy)
+        }
+        .padding(.vertical, 4)
+        .opacity(model.connected ? 1.0 : 0.45)
+    }
+
+    private var rebootControlRow: some View {
+        let canReboot = model.connected && !model.rebootingRouter
+        let subtitle = model.rebootingRouter
+            ? "正在发送重启指令…"
+            : (model.connected ? "断开连接并重启设备（约 1–2 分钟）" : "需先连接路由器")
+
+        return Button {
+            confirmReboot = true
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.orange.opacity(0.12))
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.orange)
+                }
+                .frame(width: 32, height: 32)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("重启路由器")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                if model.rebootingRouter {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canReboot)
+        .opacity(canReboot ? 1.0 : 0.45)
     }
 
     private func settingsNavRow(

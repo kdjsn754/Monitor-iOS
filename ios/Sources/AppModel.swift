@@ -118,6 +118,16 @@ final class AppModel {
     var schedule = ScheduleState()
     /// 正在写定时任务（保存按钮转圈、同时避免连点）。
     var scheduleBusy = false
+    /// 指示灯状态（仅在设置页打开或连接建立时按需读取，不进高频轮询）。
+    var ledLoaded = false
+    /// 当前固件是否支持 `/etc/init.d/gl_led` 指示灯控制。
+    var ledSupported = false
+    /// 路由器指示灯当前开关状态。
+    var ledEnabled = true
+    /// 正在读写指示灯状态（避免连点）。
+    var ledBusy = false
+    /// 正在发送重启路由器指令。
+    var rebootingRouter = false
 
     var openClash = OpenClashInfo()
     /// OpenClash 的完整状态（装没装、代理模式、配置列表）是否已经成功问过一次。
@@ -838,6 +848,11 @@ final class AppModel {
         infoLoaded = false
         schedule = ScheduleState()
         scheduleBusy = false
+        ledLoaded = false
+        ledSupported = false
+        ledEnabled = true
+        ledBusy = false
+        rebootingRouter = false
     }
 
     /// 有系统浮层（相册选择器 / 裁切页）盖在屏幕上时为真。
@@ -5106,6 +5121,134 @@ private struct NetVap {
             return nil
         } catch {
             return describe(error)
+        }
+    }
+
+    // MARK: - 指示灯即时开关与一键重启（v3.8.12）
+
+    /// 按需探测路由器是否支持 GL.iNet `gl_led` 指示灯控制并同步当前开关状态。
+    func refreshLedState() async {
+        guard connected else { return }
+        let cmd = """
+        if [ -x /etc/init.d/gl_led ]; then
+            echo "SUPPORTED=1"
+            val=$(uci -q get gl_led.global.led_enable 2>/dev/null || true)
+            echo "VAL=${val:-1}"
+        else
+            echo "SUPPORTED=0"
+        fi
+        """
+        do {
+            let output = try await execute(cmd, timeout: 10)
+            var supported = false
+            var valStr = "1"
+            for rawLine in output.split(separator: "\n") {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line == "SUPPORTED=1" {
+                    supported = true
+                } else if line == "SUPPORTED=0" {
+                    supported = false
+                } else if line.hasPrefix("VAL=") {
+                    valStr = String(line.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            ledSupported = supported
+            if supported {
+                ledEnabled = (valStr != "0")
+            }
+            ledLoaded = true
+        } catch {
+            // 探测失败不强制清空已缓存状态，避免设置页无故闪烁。
+        }
+    }
+
+    /// 立即切换路由器指示灯开关（严格对齐 GL.iNet `gl_led` RPC 逻辑并回读校验）。
+    func setLedEnabled(_ enable: Bool) async {
+        guard connected else {
+            presentError("路由器未连接，请重新连接后再试。")
+            return
+        }
+        guard !ledBusy else { return }
+        let previous = ledEnabled
+        let targetVal = enable ? "1" : "0"
+        ledEnabled = enable
+        ledBusy = true
+        defer { ledBusy = false }
+
+        let cmd = """
+        if [ ! -x /etc/init.d/gl_led ]; then
+            echo "UNSUPPORTED"
+            exit 0
+        fi
+        uci -q get gl_led.global >/dev/null 2>&1 || uci set gl_led.global=global
+        uci set gl_led.global.led_enable='\(targetVal)'
+        uci commit gl_led
+        sync
+        /etc/init.d/gl_led restart >/dev/null 2>&1 || true
+        /etc/init.d/gl_led restart_iot_led >/dev/null 2>&1 || true
+        actual=$(uci -q get gl_led.global.led_enable 2>/dev/null || true)
+        echo "LED_VAL=${actual:-1}"
+        """
+        do {
+            let output = try await execute(cmd, timeout: 15)
+            if output.contains("UNSUPPORTED") {
+                ledSupported = false
+                ledLoaded = true
+                ledEnabled = previous
+                presentError("当前固件未安装 gl_led 服务，无法通过脚本切换指示灯。")
+                return
+            }
+            let matched = output
+                .split(separator: "\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .last { $0.hasPrefix("LED_VAL=") }
+            let actual = matched.map { String($0.dropFirst(8)).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            guard actual == targetVal else {
+                ledEnabled = previous
+                presentError("指示灯设置未能持久化到固件配置，请稍后重试。")
+                return
+            }
+            ledSupported = true
+            ledLoaded = true
+            ledEnabled = enable
+            notice = Notice(
+                kind: .ok,
+                title: enable ? "指示灯已开启" : "指示灯已关闭",
+                detail: enable ? "路由器状态指示灯已恢复点亮。" : "路由器状态指示灯已熄灭，配置已保存。"
+            )
+        } catch {
+            ledEnabled = previous
+            presentError(describe(error))
+        }
+    }
+
+    /// 脱离子进程优雅重启路由器（保留自动重连能力，不直接断开导致无法恢复）。
+    func rebootRouter() async {
+        guard connected else {
+            presentError("路由器未连接，请重新连接后再试。")
+            return
+        }
+        guard !rebootingRouter else { return }
+        rebootingRouter = true
+        defer { rebootingRouter = false }
+        autoReconnectPaused = false
+
+        do {
+            let output = try await execute(
+                "sync; (sleep 1; reboot) >/dev/null 2>&1 </dev/null & echo OK",
+                timeout: 10
+            )
+            if output.contains("OK") {
+                notice = Notice(
+                    kind: .info,
+                    title: "路由器正在重启",
+                    detail: "已发送重启指令，Wi-Fi 与当前监控连接将暂时中断约 1–2 分钟。"
+                )
+            } else {
+                presentError("未能确认重启指令执行结果，请检查路由器状态。")
+            }
+        } catch {
+            presentError("重启指令发送失败：\(describe(error))")
         }
     }
 
