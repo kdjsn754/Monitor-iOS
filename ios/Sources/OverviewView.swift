@@ -91,57 +91,27 @@ struct OverviewView: View {
     }
 
     private var header: some View {
-        let statusColor: Color = model.connecting ? .blue : (model.connected ? .green : .orange)
-        let statusText = model.connecting ? "连接中" : (model.connected ? "已连接" : model.status)
-        let hostLine: String = {
-            if let host = model.currentProfile?.host, !host.isEmpty { return host }
-            return model.status
-        }()
-
-        return HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.blue.opacity(0.10))
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.blue.opacity(0.22), lineWidth: 0.8)
-                RouterGlyph(size: 25)
-            }
-            .frame(width: 40, height: 40)
-
+        HStack(spacing: 12) {
+            RouterGlyph(size: 36)
             VStack(alignment: .leading, spacing: 3) {
                 LoadedSwap(loaded: model.infoLoaded) {
                     Text(model.routerInfo.model.isEmpty ? "OpenWrt" : model.routerInfo.model)
                         .font(UI.title())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
                 } placeholder: {
                     SkeletonBar(width: 112, height: 15)
                         .frame(height: 21, alignment: .leading)
                 }
-                Text(hostLine)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 6)
-
-            Text(statusText)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(statusColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background {
-                    Capsule()
-                        .fill(statusColor.opacity(0.14))
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(statusColor.opacity(0.24), lineWidth: 0.5)
-                        }
+                HStack(spacing: 5) {
+                    Circle().fill(model.connected ? .green : .orange)
+                        .frame(width: 7, height: 7)
+                    Text(model.status)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
                 }
+            }
+            Spacer()
         }
-        .cardSurface(horizontal: 16, top: 12, bottom: 12)
+        .padding(.horizontal, 4)
     }
 
     @ViewBuilder
