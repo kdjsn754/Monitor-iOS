@@ -118,12 +118,16 @@ final class AppModel {
     var schedule = ScheduleState()
     /// 正在写定时任务（保存按钮转圈、同时避免连点）。
     var scheduleBusy = false
-    /// 指示灯状态（仅在设置页打开或连接建立时按需读取，不进高频轮询）。
+    /// 指示灯状态（进设置页、切到设置页、回前台、关掉网页后台时按需读取，不进高频轮询）。
     var ledLoaded = false
     /// 当前固件是否支持 `/etc/init.d/gl_led` 指示灯控制。
     var ledSupported = false
     /// 路由器指示灯当前开关状态。
-    var ledEnabled = true
+    ///
+    /// 默认 **false**（v3.8.14）：旧值是 true，设置页在「已连接但还没回读」时就把开关画成开，
+    /// 读回来是关的再跳一次——看着像「每次打开软件，指示灯自己从开变成关」。
+    /// 现在未回读时改画骨架行，这个默认值只在读取失败时才会露出来。
+    var ledEnabled = false
     /// 正在读写指示灯状态（避免连点）。
     var ledBusy = false
     /// 正在发送重启路由器指令。
@@ -850,7 +854,7 @@ final class AppModel {
         scheduleBusy = false
         ledLoaded = false
         ledSupported = false
-        ledEnabled = true
+        ledEnabled = false
         ledBusy = false
         rebootingRouter = false
     }
@@ -1078,6 +1082,11 @@ final class AppModel {
         // 离开网络代理页就把还没跑的自动检测作废，别在别的页面上偷偷跑 curl。
         pendingAccessCheck = page == .proxy
         activePage = page
+        // v3.8.14：每次切到设置页都把指示灯状态重读一次。用户可能在网页后台（或别的设备上）
+        // 关过灯，而设置页不会常驻轮询这一项，不重读就一直显示旧状态。
+        if page == .settings {
+            Task { await self.refreshLedState() }
+        }
         // 上一页的轮询先停下：切页的空窗里不该还在采别的数据。
         pollTask?.cancel()
         pollTask = nil
@@ -5127,8 +5136,12 @@ private struct NetVap {
     // MARK: - 指示灯即时开关与一键重启（v3.8.12）
 
     /// 按需探测路由器是否支持 GL.iNet `gl_led` 指示灯控制并同步当前开关状态。
+    ///
+    /// v3.8.14 起有四条触发路径（都是事件驱动，不进 2 秒轮询）：
+    /// 进设置页、切到设置页、App 回前台、关掉内置网页后台。
+    /// 用户反馈「从网页后台关掉指示灯，App 里状态不变」——说的正是第三条和第四条没接上。
     func refreshLedState() async {
-        guard connected else { return }
+        guard connected, !ledBusy else { return }
         let cmd = """
         if [ -x /etc/init.d/gl_led ]; then
             echo "SUPPORTED=1"
@@ -5159,6 +5172,9 @@ private struct NetVap {
             ledLoaded = true
         } catch {
             // 探测失败不强制清空已缓存状态，避免设置页无故闪烁。
+            // 但要把「已加载」标上（v3.8.14）：否则一次超时会让骨架行永远转下去，
+            // 用户连开关都碰不到。
+            ledLoaded = true
         }
     }
 

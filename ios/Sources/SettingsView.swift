@@ -7,6 +7,8 @@ import PhotosUI
 /// （v3.1.7：「采集与刷新」整张卡与它的二级页都删了，刷新间隔固定 2 秒。）
 struct SettingsView: View {
     @Environment(AppModel.self) private var model: AppModel
+    /// v3.8.14：从系统浏览器 / 别的 App 关掉指示灯再回来时，靠这个把状态重读一次。
+    @Environment(\.scenePhase) private var scenePhase
     @State private var confirmLogout = false
     @State private var confirmReboot = false
     @State private var editorRoute: ConnectionEditorRoute?
@@ -25,7 +27,10 @@ struct SettingsView: View {
                     routerCard
                         // 三个弹窗挂在同一个视图上容易互相抢，网页后台这张挂到卡片上。
                         // fullScreenCover（v2.3.5，用户要求全屏）：和代理页控制面板一致。
-                        .fullScreenCover(item: $webPanelTarget) { target in
+                        // v3.8.14：关闭时重读指示灯——用户很可能就是进网页后台把灯关掉的。
+                        .fullScreenCover(item: $webPanelTarget, onDismiss: {
+                            Task { await model.refreshLedState() }
+                        }) { target in
                             PanelView(target: target)
                                 .preferredColorScheme(.light)
                         }
@@ -132,6 +137,13 @@ struct SettingsView: View {
                 if isConnected {
                     Task { await model.refreshLedState() }
                 }
+            }
+            // v3.8.14：回前台重读一次。用户可能在手机浏览器 / 另一台设备上把灯关了，
+            // 切回来时设置页还在（TabView 不会重跑 `.task`），不重读就一直显示旧状态。
+            // 只在停在这一页时做，别的页面不需要为它跑一条 SSH。
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active, model.activePage == .settings else { return }
+                Task { await model.refreshLedState() }
             }
             // v3.6.8：重新设计网页后台选择弹窗：磨砂玻璃主卡 + 双色磁贴 + 端口胶囊 + 轻圆关闭钮 + 快捷修改端口。
             .overlay {
@@ -388,7 +400,18 @@ struct SettingsView: View {
     private var featuresCard: some View {
         SectionCard("功能设置", icon: "slider.horizontal.3") {
             VStack(spacing: 8) {
-                if !model.ledLoaded || model.ledSupported {
+                // v3.8.14：三种状态分开画，别再用一条 `!ledLoaded || ledSupported`。
+                // 旧写法在「已连接但还没读回状态」时就把 `ledEnabled`（默认 true）画出来，
+                // 读回来是关的再跳一次——用户看到的就是「一打开软件，指示灯从开变成关」。
+                if !model.connected {
+                    // 离线：保留上一行的位置与文案（整行 45% 透明度），让人知道有这么个开关。
+                    ledControlRow
+                    CardRule(leading: 44)
+                } else if !model.ledLoaded {
+                    // 在线但还没回读：骨架行，等高不跳。
+                    ledSkeletonRow
+                    CardRule(leading: 44)
+                } else if model.ledSupported {
                     ledControlRow
                     CardRule(leading: 44)
                 }
@@ -426,6 +449,21 @@ struct SettingsView: View {
                 rebootControlRow
             }
         }
+    }
+
+    /// 状态还没读回来时的占位：几何尺寸与 `ledControlRow` 一致（32pt 图标、两行字、右侧开关），
+    /// 换行时不推挤下面的「定时任务」。
+    private var ledSkeletonRow: some View {
+        HStack(spacing: 12) {
+            SkeletonBar(width: 32, height: 32, radius: 9)
+            VStack(alignment: .leading, spacing: 6) {
+                SkeletonBar(width: 88, height: 12)
+                SkeletonBar(width: 152, height: 9)
+            }
+            Spacer(minLength: 6)
+            SkeletonBar(width: 44, height: 26, radius: 13)
+        }
+        .padding(.vertical, 4)
     }
 
     private var ledControlRow: some View {
