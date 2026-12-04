@@ -52,8 +52,8 @@ struct EthernetSettingsView: View {
                 if let errorText { errorCard(errorText) }
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 12)
-            .padding(.bottom, 44)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
             .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)

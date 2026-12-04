@@ -44,6 +44,10 @@ enum UI {
 
     // 间距
     static let pagePadding: CGFloat = 18
+    static let pageTopPadding: CGFloat = 12
+    static let pageBottomPadding: CGFloat = 28
+    static let pagedBarBottomPadding: CGFloat = 8
+    static let pagedBodyTopPadding: CGFloat = 4
     static let cardSpacing: CGFloat = 14
     static let cardRadius: CGFloat = 20
     static let rowPadding: CGFloat = 10

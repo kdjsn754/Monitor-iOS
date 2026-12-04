@@ -76,9 +76,9 @@ struct NetworkView: View {
                         clientsCard.id("clients")
                     }
                     .padding(.horizontal, UI.pagePadding)
-                    .padding(.top, 12)
-                    // v3.4.10：与另外三个根页统一（概览 / 代理 / 设置都是 28）。
-                    .padding(.bottom, 28)
+                    .padding(.top, UI.pageTopPadding)
+                    // 与另外三个根页统一底距。
+                    .padding(.bottom, UI.pageBottomPadding)
                     // 滚动手感与另外三个根页一致（见 ScrollTuning.swift 与 7.1）：
                     // 长页正常回弹、短页拉不动，都不碰下拉刷新。
                     .background(ScrollBounceTuning())
@@ -239,15 +239,15 @@ struct NetworkView: View {
     /// 图的底：一张圆角卡 + 一层从蓝到青的极淡渐变。
     /// 有了这层底色，整块读起来是「一张图」，而不是三张并排的白卡。
     private var topologyPanel: some View {
-        RoundedRectangle(cornerRadius: 24, style: .continuous)
+        RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
             .fill(Color.clear)
             .background {
                 // 底板跟透明度；那层蓝→青的极淡渐变是图的一部分，留着。
-                AdaptiveFill(shape: RoundedRectangle(cornerRadius: 24, style: .continuous),
+                AdaptiveFill(shape: RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous),
                              color: Color(.secondarySystemGroupedBackground))
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [NetPalette.wan.opacity(0.12),
@@ -259,7 +259,7 @@ struct NetworkView: View {
                     )
             }
             .overlay {
-                AdaptiveBorder(shape: RoundedRectangle(cornerRadius: 24, style: .continuous),
+                AdaptiveBorder(shape: RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous),
                                width: 0.6, strength: 0.45)
             }
     }

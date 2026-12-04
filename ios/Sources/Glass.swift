@@ -104,6 +104,7 @@ extension View {
             .scrollContentBackground(.hidden)
             .listRowBackground(AdaptiveRowBackground())
             .toolbarBackground(.hidden, for: .navigationBar)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .background { AppBackground() }
     }
 
@@ -126,6 +127,7 @@ extension View {
         self
             .scrollContentBackground(.hidden)
             .toolbarBackground(.hidden, for: .navigationBar)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .background { AppBackground() }
     }
 }

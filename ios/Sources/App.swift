@@ -13,6 +13,8 @@ struct OpenWrtMonitorApp: App {
         // App 没有真实 .lproj 目录时仍然回退英文。只写中文一项，因为整个 App
         // 的界面本来就全是硬编码中文，没有跟随系统语言的需求。
         UserDefaults.standard.set(["zh-Hans"], forKey: "AppleLanguages")
+        UIScrollView.appearance().showsVerticalScrollIndicator = false
+        UIScrollView.appearance().showsHorizontalScrollIndicator = false
     }
 
     var body: some Scene {
@@ -116,6 +118,7 @@ struct RootView: View {
         // 登记给 `ScrollBoostCenter`。实现与原因见 `FrameRateBoost.swift`。
         .background { FrameRateBoostProbe() }
         .preferredColorScheme(colorScheme)
+        .scrollIndicators(.hidden)
         .tint(.blue)
         .animation(.easeInOut(duration: 0.2), value: popupPhase)
         .animation(.easeInOut(duration: 0.2), value: model.notice)

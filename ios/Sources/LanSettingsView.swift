@@ -26,8 +26,8 @@ struct LanSettingsView: View {
                 gatewayNoteBanner
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 12)
-            .padding(.bottom, 44)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
             .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)

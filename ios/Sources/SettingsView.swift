@@ -35,8 +35,8 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, UI.pagePadding)
                 // v2.3.3：标题和刷新钮搬进导航栏（见 `pageChrome`），内容从栏下面开始。
-                .padding(.top, 12)
-                .padding(.bottom, 28)
+                .padding(.top, UI.pageTopPadding)
+                .padding(.bottom, UI.pageBottomPadding)
                 // 滚动手感（见 ScrollTuning.swift，v2.1.18 起）：保留橡皮筋回弹，
                 // 只把「内容不到一屏也允许下拉」关掉——那正是「一下弹回去」的来源。
                 // 挂在 VStack 的 background 上，不占布局，父链能直接找到滚动视图。

@@ -42,7 +42,7 @@ struct FanControlView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 14) {
+            VStack(spacing: UI.cardSpacing) {
                 if !model.fan.loaded {
                     loadingCard
                 } else if !model.fan.installed {
@@ -60,9 +60,9 @@ struct FanControlView: View {
                     applySection
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 28)
+            .padding(.horizontal, UI.pagePadding)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
             .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)

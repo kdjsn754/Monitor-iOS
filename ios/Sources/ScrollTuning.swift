@@ -80,6 +80,8 @@ private final class BounceTuningView: UIView {
         // 只在确实需要时才写，避免每次布局都触发一次 setter。
         if !scroll.bounces { scroll.bounces = true }
         if scroll.alwaysBounceVertical { scroll.alwaysBounceVertical = false }
+        if scroll.showsVerticalScrollIndicator { scroll.showsVerticalScrollIndicator = false }
+        if scroll.showsHorizontalScrollIndicator { scroll.showsHorizontalScrollIndicator = false }
     }
 
     private func scrollView() -> UIScrollView? {

@@ -24,9 +24,9 @@ struct OverviewView: View {
                     }
                 }
                 .padding(.horizontal, UI.pagePadding)
-                // v2.3.3：标题和刷新钮搬进导航栏（见 `pageChrome`），内容从栏下面开始。
-                .padding(.top, 12)
-                .padding(.bottom, 28)
+                // 顶部距、底距与全部根页、二级页共享 DesignSystem 统一常量
+                .padding(.top, UI.pageTopPadding)
+                .padding(.bottom, UI.pageBottomPadding)
                 // 滚动手感（见 ScrollTuning.swift，v2.1.18 起）：保留橡皮筋回弹，
                 // 只把「内容不到一屏也允许下拉」关掉——那正是「一下弹回去」的来源。
                 // 挂在 VStack 的 background 上，不占布局，父链能直接找到滚动视图。
@@ -91,34 +91,57 @@ struct OverviewView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            // 这枚线稿的墨迹占满方框宽度、高度只有 70%，所以 28 画出来实际只有 20 高，
-            // 比右边两行文字矮一截，看着像「贴上去的小图标」。36 才和两行文字等高。
-            RouterGlyph(size: 36)
+        let statusColor: Color = model.connecting ? .blue : (model.connected ? .green : .orange)
+        let statusText = model.connecting ? "连接中" : (model.connected ? "已连接" : model.status)
+        let hostLine: String = {
+            if let host = model.currentProfile?.host, !host.isEmpty { return host }
+            return model.status
+        }()
+
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.blue.opacity(0.10))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.blue.opacity(0.22), lineWidth: 0.8)
+                RouterGlyph(size: 25)
+            }
+            .frame(width: 40, height: 40)
+
             VStack(alignment: .leading, spacing: 3) {
-                // 型号要到第一轮 `refreshInfo` 才回来。以前拿 "OpenWrt" 顶这一段，
-                // 数据一到变成本机型号，标题行会「换一次字」；现在先画一根等高的占位条并淡入。
                 LoadedSwap(loaded: model.infoLoaded) {
                     Text(model.routerInfo.model.isEmpty ? "OpenWrt" : model.routerInfo.model)
                         .font(UI.title())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 } placeholder: {
                     SkeletonBar(width: 112, height: 15)
                         .frame(height: 21, alignment: .leading)
                 }
-                HStack(spacing: 5) {
-                    Circle().fill(model.connected ? .green : .orange)
-                        .frame(width: 7, height: 7)
-                    Text(model.status)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    // v2.3.14：这里原来还会跟一段「· apclii0」（WAN 设备名）。
-                    // 用户要删掉：这行是「连上没有」的结论，后面挂个网口名既不是给
-                    // 普通人看的，也让这行字变得比路由器型号还长。
-                }
+                Text(hostLine)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
             }
-            Spacer()
+
+            Spacer(minLength: 6)
+
+            Text(statusText)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(statusColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background {
+                    Capsule()
+                        .fill(statusColor.opacity(0.14))
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(statusColor.opacity(0.24), lineWidth: 0.5)
+                        }
+                }
         }
-        .padding(.horizontal, 4)
+        .cardSurface(horizontal: 16, top: 12, bottom: 12)
     }
 
     @ViewBuilder

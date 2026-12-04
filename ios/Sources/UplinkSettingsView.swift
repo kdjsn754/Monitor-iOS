@@ -44,8 +44,8 @@ struct UplinkSettingsView: View {
         VStack(spacing: 0) {
             modeBar
                 .padding(.horizontal, UI.pagePadding)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
+                .padding(.top, UI.pageTopPadding)
+                .padding(.bottom, UI.pagedBarBottomPadding)
 
             TabView(selection: $mode) {
                 repeaterPage.tag(UplinkMode.repeater)
@@ -160,8 +160,8 @@ struct UplinkSettingsView: View {
                 if let errorText { errorCard(errorText) }
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 8)
-            .padding(.bottom, 44)
+            .padding(.top, UI.pagedBodyTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
             .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -452,8 +452,8 @@ struct UplinkSettingsView: View {
                 if let errorText { errorCard(errorText) }
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 8)
-            .padding(.bottom, 44)
+            .padding(.top, UI.pagedBodyTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
             .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -614,8 +614,8 @@ struct UplinkSettingsView: View {
                 if let errorText { errorCard(errorText) }
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 8)
-            .padding(.bottom, 44)
+            .padding(.top, UI.pagedBodyTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
             .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -1180,8 +1180,8 @@ private struct RepeaterNetworkPickerView: View {
                 }
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 12)
-            .padding(.bottom, 44)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
             .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)

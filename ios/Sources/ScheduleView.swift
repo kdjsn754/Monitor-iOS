@@ -31,8 +31,9 @@ struct ScheduleView: View {
                 }
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 10)
-            .padding(.bottom, 28)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)
         .themedScrollBackground()
@@ -554,8 +555,9 @@ struct ScheduleRebootPage: View {
                 .padding(.top, 2)
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)
         .themedScrollBackground()
@@ -643,8 +645,9 @@ struct ScheduleWifiBandPage: View {
                 .padding(.top, 2)
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)
         .themedScrollBackground()
@@ -1085,8 +1088,9 @@ struct ScheduleWindowPage: View {
                 .padding(.top, 2)
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
         }
         .scrollBounceBehavior(.basedOnSize)
         .themedScrollBackground()

@@ -106,15 +106,17 @@ struct WifiSettingsView: View {
                             .padding(.vertical, 6)
                     }
                     .padding(.horizontal, UI.pagePadding)
-                    .padding(.top, 12)
+                    .padding(.top, UI.pageTopPadding)
+                    .padding(.bottom, UI.pageBottomPadding)
+                    .background(ScrollBounceTuning())
                 }
                 .scrollBounceBehavior(.basedOnSize)
             } else {
                 VStack(spacing: 0) {
                     WifiModeBar(tabs: tabs, live: liveTabs, selection: $tab)
                         .padding(.horizontal, UI.pagePadding)
-                        .padding(.top, 10)
-                        .padding(.bottom, 8)
+                        .padding(.top, UI.pageTopPadding)
+                        .padding(.bottom, UI.pagedBarBottomPadding)
 
                     TabView(selection: $tab) {
                         WifiMainPage(
@@ -1666,8 +1668,9 @@ struct WifiGroupCreateSheet: View {
                     .padding(.top, 2)
                 }
                 .padding(.horizontal, UI.pagePadding)
-                .padding(.top, 12)
-                .padding(.bottom, 28)
+                .padding(.top, UI.pageTopPadding)
+                .padding(.bottom, UI.pageBottomPadding)
+                .background(ScrollBounceTuning())
             }
             .scrollBounceBehavior(.basedOnSize)
             .themedScrollBackground()

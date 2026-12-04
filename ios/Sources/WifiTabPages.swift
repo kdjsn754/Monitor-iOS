@@ -546,8 +546,8 @@ struct WifiMainPage: View {
                 }
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 2)
-            .padding(.bottom, 44)
+            .padding(.top, UI.pagedBodyTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
         }
         .scrollBounceBehavior(.basedOnSize)
         .sheet(item: $editingBand) { band in
@@ -1103,8 +1103,8 @@ struct WifiSidePage: View {
                 if let errorText { WifiErrorNote(text: errorText) { self.errorText = nil } }
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 2)
-            .padding(.bottom, 44)
+            .padding(.top, UI.pagedBodyTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
         }
         .scrollBounceBehavior(.basedOnSize)
         .sheet(item: $editingGroup) { group in
@@ -2084,8 +2084,9 @@ private struct IotDevicesSheet: View {
                     }
                 }
                 .padding(.horizontal, UI.pagePadding)
-                .padding(.top, 12)
-                .padding(.bottom, 28)
+                .padding(.top, UI.pageTopPadding)
+                .padding(.bottom, UI.pageBottomPadding)
+                .background(ScrollBounceTuning())
             }
             .scrollBounceBehavior(.basedOnSize)
             .themedScrollBackground()

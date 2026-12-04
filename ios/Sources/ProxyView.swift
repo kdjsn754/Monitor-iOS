@@ -68,9 +68,9 @@ struct ProxyView: View {
                     accessCard
                 }
                 .padding(.horizontal, UI.pagePadding)
-                // v3.3.0：四页统一页边距 18 / 顶部 12（见 `DesignSystem.swift`）。
-                .padding(.top, 12)
-                .padding(.bottom, 28)
+                // 四页与全仓二级页统一顶部距、底距
+                .padding(.top, UI.pageTopPadding)
+                .padding(.bottom, UI.pageBottomPadding)
                 // 滚动手感（见 ScrollTuning.swift，v2.1.18 起）：保留橡皮筋回弹，
                 // 只把「内容不到一屏也允许下拉」关掉——那正是「一下弹回去」的来源。
                 // 挂在 VStack 的 background 上，不占布局，父链能直接找到滚动视图。
@@ -997,8 +997,8 @@ private struct ProxyConfigCenterView: View {
                 }
             }
             .padding(.horizontal, UI.pagePadding)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pagedBarBottomPadding)
 
             TabView(selection: $tab) {
                 ScrollView {
@@ -1006,8 +1006,8 @@ private struct ProxyConfigCenterView: View {
                         configsPage
                     }
                     .padding(.horizontal, UI.pagePadding)
-                    .padding(.top, 4)
-                    .padding(.bottom, 44)
+                    .padding(.top, UI.pagedBodyTopPadding)
+                    .padding(.bottom, UI.pageBottomPadding)
                     .background(ScrollBounceTuning())
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -1018,8 +1018,8 @@ private struct ProxyConfigCenterView: View {
                         subscriptionsPage
                     }
                     .padding(.horizontal, UI.pagePadding)
-                    .padding(.top, 4)
-                    .padding(.bottom, 44)
+                    .padding(.top, UI.pagedBodyTopPadding)
+                    .padding(.bottom, UI.pageBottomPadding)
                     .background(ScrollBounceTuning())
                 }
                 .scrollBounceBehavior(.basedOnSize)
