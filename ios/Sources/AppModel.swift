@@ -4893,11 +4893,20 @@ private struct NetVap {
             switch key {
             case "enabled": state.officialEnabled = value != "0" && value != "false"
             case "temperature":
-                if let v = Int(Double(value) ?? -1), v >= 30, v <= 105 { state.officialTemperature = v }
+                if let d = Double(value) {
+                    let v = Int(d)
+                    if v >= 30, v <= 105 { state.officialTemperature = v }
+                }
             case "minimum_temperature":
-                if let v = Int(Double(value) ?? -1), v >= 30, v <= 85 { state.officialMinTemperature = v }
+                if let d = Double(value) {
+                    let v = Int(d)
+                    if v >= 30, v <= 85 { state.officialMinTemperature = v }
+                }
             case "warn_temperature":
-                if let v = Int(Double(value) ?? -1), v >= 30, v <= 95 { state.officialWarnTemperature = v }
+                if let d = Double(value) {
+                    let v = Int(d)
+                    if v >= 30, v <= 95 { state.officialWarnTemperature = v }
+                }
             default: break
             }
         }
