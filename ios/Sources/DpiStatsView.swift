@@ -1,6 +1,7 @@
 import SwiftUI
+import UIKit
 
-/// DPI 引擎数据统计总览页（v3.9.0）。
+/// DPI 引擎数据统计总览页（v3.9.0，v3.9.1 优化切页与刷新稳定性）。
 ///
 /// 全部数据通过路由器官方 `ubus call gl-session call`（`dpi` + `flow_statistics`）按需拉取，
 /// 不进入 2 秒高频轮询。支持开启/关闭统计、切换 1 小时 / 1 天 / 7 天窗口、
@@ -17,11 +18,9 @@ struct DpiStatsView: View {
         var title: String { self == .apps ? "应用排行" : "设备排行" }
     }
 
-    @State private var selectedWindow: DpiTimeWindow = .day
     @State private var rankTab: RankTab = .apps
     @State private var searchText = ""
     @State private var confirmClear = false
-    @State private var syncedInitialWindow = false
 
     private var state: DpiOverviewState { model.dpiState }
 
@@ -56,22 +55,23 @@ struct DpiStatsView: View {
         .navigationTitle("数据统计")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if model.dpiLoading {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Button {
-                        Task { await model.refreshDpiOverview(window: selectedWindow) }
-                    } label: {
+                Button {
+                    Task { await model.refreshDpiOverview(window: model.dpiState.window) }
+                } label: {
+                    ZStack {
                         Image(systemName: "arrow.triangle.2.circlepath")
+                            .opacity(model.dpiLoading ? 0 : 1)
+                        ProgressView()
+                            .controlSize(.small)
+                            .opacity(model.dpiLoading ? 1 : 0)
                     }
-                    .disabled(!model.connected || model.dpiBusy)
-                    .navBarTint()
-                    .accessibilityLabel("刷新数据统计")
+                    .frame(width: 22, height: 22)
                 }
+                .disabled(!model.connected || model.dpiBusy || model.dpiLoading)
+                .navBarTint()
+                .accessibilityLabel("刷新数据统计")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -109,15 +109,9 @@ struct DpiStatsView: View {
             }
         }
         .task {
-            await model.refreshDpiOverview()
-            if !syncedInitialWindow {
-                syncedInitialWindow = true
-                selectedWindow = model.dpiState.window
+            if !model.dpiState.loaded {
+                await model.refreshDpiOverview()
             }
-        }
-        .onChange(of: selectedWindow) { _, newWindow in
-            guard syncedInitialWindow else { return }
-            Task { await model.refreshDpiOverview(window: newWindow) }
         }
     }
 
@@ -198,10 +192,10 @@ struct DpiStatsView: View {
         let activeFill = Color.blue.opacity(colorScheme == .dark ? 0.24 : 0.14)
         return HStack(spacing: 4) {
             ForEach(DpiTimeWindow.allCases) { item in
-                let isSelected = (selectedWindow == item)
+                let isSelected = (state.window == item)
                 Button {
-                    if selectedWindow != item {
-                        selectedWindow = item
+                    if state.window != item {
+                        Task { await model.refreshDpiOverview(window: item) }
                     }
                 } label: {
                     Text(item.title)
@@ -390,11 +384,9 @@ struct DpiStatsView: View {
     }
 
     private var rankingCard: some View {
-        let title = rankTab == .apps ? "应用流量排行" : "设备流量排行"
-        let icon = rankTab == .apps ? "square.stack.3d.up.fill" : "desktopcomputer"
         let trailing = rankTab == .apps ? "共 \(state.apps.count) 项" : "共 \(state.clients.count) 台"
 
-        return CardPanel(title, icon: icon, trailing: trailing) {
+        return CardPanel("流量排行", icon: "list.bullet.rectangle", trailing: trailing) {
             VStack(alignment: .leading, spacing: 12) {
                 rankSegmentedBar
 
@@ -745,7 +737,7 @@ struct DpiStatsView: View {
 
 // MARK: - 单个应用流量详情页
 
-private struct DpiAppDetailView: View {
+struct DpiAppDetailView: View {
     @Environment(AppModel.self) private var model: AppModel
     let app: DpiAppTraffic
     let window: DpiTimeWindow
@@ -776,20 +768,23 @@ private struct DpiAppDetailView: View {
         .navigationTitle(app.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if loading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button {
-                        Task { await loadDetail() }
-                    } label: {
+                Button {
+                    Task { await loadDetail() }
+                } label: {
+                    ZStack {
                         Image(systemName: "arrow.triangle.2.circlepath")
+                            .opacity(loading ? 0 : 1)
+                        ProgressView()
+                            .controlSize(.small)
+                            .opacity(loading ? 1 : 0)
                     }
-                    .navBarTint()
-                    .accessibilityLabel("刷新应用详情")
+                    .frame(width: 22, height: 22)
                 }
+                .disabled(loading)
+                .navBarTint()
+                .accessibilityLabel("刷新应用详情")
             }
         }
         .task {
@@ -1161,20 +1156,44 @@ private struct DpiBarChart: View {
     }
 }
 
-// MARK: - 应用图标与协议兜底视图
+// MARK: - 应用图标与内存图片缓存
 
-private struct DpiAppIconView: View {
+@MainActor
+private final class DpiIconCache {
+    static let shared = DpiIconCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 200
+    }
+
+    func image(for urlString: String) -> UIImage? {
+        guard !urlString.isEmpty else { return nil }
+        return cache.object(forKey: urlString as NSString)
+    }
+
+    func load(urlString: String) async -> UIImage? {
+        if let hit = image(for: urlString) { return hit }
+        guard !urlString.isEmpty, let url = URL(string: urlString) else { return nil }
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            guard let img = UIImage(data: data) else { return nil }
+            cache.setObject(img, forKey: urlString as NSString)
+            return img
+        } catch {
+            return nil
+        }
+    }
+}
+
+struct DpiAppIconView: View {
     let iconURL: String
     let name: String
     let appId: String
     var size: CGFloat = 32
 
     @Environment(\.colorScheme) private var colorScheme
-
-    private var parsedURL: URL? {
-        guard !iconURL.isEmpty else { return nil }
-        return URL(string: iconURL)
-    }
+    @State private var loadedImage: UIImage?
 
     private var tintColor: Color {
         if appId == "0" { return .secondary }
@@ -1187,33 +1206,34 @@ private struct DpiAppIconView: View {
         let bgColor = colorScheme == .dark
             ? Color.white.opacity(0.08)
             : Color.black.opacity(0.04)
+        let activeImage = loadedImage ?? DpiIconCache.shared.image(for: iconURL)
 
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
                 .fill(bgColor)
 
-            if let url = parsedURL {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .padding(size * 0.12)
-                    case .failure:
-                        fallbackGlyph
-                    case .empty:
-                        fallbackGlyph.opacity(0.5)
-                    @unknown default:
-                        fallbackGlyph
-                    }
-                }
+            if let uiImage = activeImage {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(size * 0.12)
             } else {
                 fallbackGlyph
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+        .onChange(of: iconURL) { _, newURL in
+            loadedImage = DpiIconCache.shared.image(for: newURL)
+        }
+        .task(id: iconURL) {
+            guard !iconURL.isEmpty else { return }
+            if let hit = DpiIconCache.shared.image(for: iconURL) {
+                loadedImage = hit
+                return
+            }
+            loadedImage = await DpiIconCache.shared.load(urlString: iconURL)
+        }
     }
 
     @ViewBuilder

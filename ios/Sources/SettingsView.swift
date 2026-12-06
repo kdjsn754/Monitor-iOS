@@ -419,23 +419,6 @@ struct SettingsView: View {
                     CardRule(leading: 44)
                 }
 
-                if model.dpiSupported {
-                    NavigationLink {
-                        DpiStatsView()
-                    } label: {
-                        settingsNavRow(
-                            title: "DPI 数据统计",
-                            subtitle: model.dpiEnabled ? "已启用，点击查看应用与设备流量" : "未启用，点击开启流量统计",
-                            icon: "chart.bar.xaxis",
-                            tint: .blue,
-                            badge: model.dpiEnabled ? "运行中" : nil
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    CardRule(leading: 44)
-                }
-
                 NavigationLink {
                     ScheduleView()
                 } label: {

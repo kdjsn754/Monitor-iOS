@@ -43,6 +43,8 @@ struct NetworkView: View {
     @State private var showUplink = false
     /// 无线二级页（点「无线」卡右上角「更多」进来，v3.2.5）。
     @State private var showWifi = false
+    /// DPI 数据统计二级页（v3.9.1 从概览/设置归位网络页）。
+    @State private var showDpiStats = false
     /// 跨页跳转过来时若网络数据还没加载完，先暂存目标，等加载完成立刻滚动。
     @State private var pendingFocus: String?
 
@@ -71,7 +73,9 @@ struct NetworkView: View {
                             topologySkeleton
                         }
                         wifiCard
-                        uplinkCard
+                        if model.dpiSupported {
+                            dpiCard
+                        }
                         // 跨页定位的落点（v3.3.3）：概览「查看全部」滚到这里。
                         clientsCard.id("clients")
                     }
@@ -112,6 +116,10 @@ struct NetworkView: View {
                 // 无线二级页（「无线」卡右上角「更多」）。
                 .navigationDestination(isPresented: $showWifi) {
                     WifiSettingsView()
+                }
+                // DPI 数据统计二级页（v3.9.1 归位网络页）。
+                .navigationDestination(isPresented: $showDpiStats) {
+                    DpiStatsView()
                 }
                 // 底栏在 `MainTabs` 上挂着 `.tint(.primary)`，那是往下传的环境值。
                 // 这一页不再整页染蓝（v2.9.2）：按钮文字一律主色，只有开关是蓝的，
@@ -168,6 +176,16 @@ struct NetworkView: View {
                 performScroll(focus, proxy: proxy, delayMs: 120)
             }
             .onAppear { scrollToFocus(proxy) }
+            .task {
+                if model.dpiSupported && !model.dpiState.loaded {
+                    await model.refreshDpiOverview()
+                }
+            }
+            .onChange(of: model.dpiSupported) { _, supported in
+                if supported && !model.dpiState.loaded {
+                    Task { await model.refreshDpiOverview() }
+                }
+            }
         }
     }
 
@@ -175,6 +193,9 @@ struct NetworkView: View {
         guard !refreshing else { return }
         refreshing = true
         await model.manualRefresh()
+        if model.dpiSupported {
+            await model.refreshDpiOverview()
+        }
         refreshing = false
     }
 
@@ -531,95 +552,184 @@ struct NetworkView: View {
         return model.connectionName(for: profile)
     }
 
-    // MARK: - 上网
+    // MARK: - 数据统计（v3.9.1 归位网络页）
 
-    /// 上网卡：这一页的「现在是怎么上网的」。
-    ///
-    /// **版式 v2.9.1 重做**。原来这里是三列网格，值一长就被截：
-    /// 「144.1 MBit/s」挤进三分之一宽要缩到 0.7 倍才放得下，
-    /// 「↓ 366.0 GB ↑ 62.9 GB」更是被截成「↓ 366.0…↑ 62.9 GB」——
-    /// 同一张卡里字号忽大忽小，就是这么来的（用户 2026-11-15：「有点字体大有点小，
-    /// 有的又显示不全」）。
-    ///
-    /// 现在：**两列网格 + 整行项**。两列各占一半宽，标签 12pt、值 15pt，
-    /// 一个字号到底；放不下的（DNS、累计流量）单独占一整行。
-    private var uplinkCard: some View {
-        // 右上角那句结论也要等数据：首帧写「未联网」是错的（只是还没问到）。
-        card("上网", icon: "network",
-             trailing: !info.loaded ? "" : (info.uplink == .none ? "未联网" : info.protoLabel)) {
-            LoadedSwap(loaded: info.loaded) {
+    /// DPI 数据统计摘要卡（仅在支持 `flow_statistics` 的固件展示）：
+    /// 未开启时提供去开启入口，开启后展示总流量、Top 3 应用预览及完整统计入口。
+    private var dpiCard: some View {
+        let state = model.dpiState
+        return card("数据统计", icon: "chart.bar.xaxis",
+                    trailing: state.loaded ? "详情" : "",
+                    trailingAction: state.loaded ? { showDpiStats = true } : nil) {
+            LoadedSwap(loaded: state.loaded) {
                 VStack(spacing: 0) {
-                    metricGrid([
-                        [("方式", info.uplink.title, nil),
-                         ("上级网络", upstreamName, nil)],
-                        [("IP 地址", info.uplinkIP.isEmpty ? "—" : info.uplinkIP, nil),
-                         ("网关", info.uplinkGateway.isEmpty ? "—" : info.uplinkGateway, nil)],
-                        [("信号", signalText(info.upstreamSignal), nil),
-                         ("协商速率", info.upstreamRate.isEmpty ? "—" : info.upstreamRate, nil)],
-                        [("在线时长", info.uplinkUptime > 0 ? durationLabel(info.uplinkUptime) : "—", nil),
-                         ("会话", info.connections > 0 ? "\(info.connections)" : "—", nil)]
-                    ])
-                    divider
-                    // DNS 常常两条、一条十几个字符，两列各占一半还是紧，所以单独占一整行。
-                    metricGrid([[("DNS", info.uplinkDNS.isEmpty ? "—" : info.uplinkDNS.prefix(2).joined(separator: "  "), nil)]])
-                    divider
-                    // 累计流量两个方向分开摆：挤在一格里必然被截。
-                    metricGrid([
-                        [("↓ 下载", info.wanRxTotal > 0 ? formatBytes(info.wanRxTotal) : "—", nil),
-                         ("↑ 上传", info.wanTxTotal > 0 ? formatBytes(info.wanTxTotal) : "—", nil)]
-                    ])
+                    if !state.enabled {
+                        HStack(spacing: 8) {
+                            Text("DPI 数据统计未开启")
+                                .font(UI.row())
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                            Button { showDpiStats = true } label: {
+                                HStack(spacing: 3) {
+                                    Text("去开启")
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .font(UI.row(.medium))
+                                .foregroundStyle(.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.vertical, 10)
+                    } else {
+                        Button { showDpiStats = true } label: {
+                            HStack(alignment: .center, spacing: 10) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(formatBytes(state.totalBytes))
+                                        .font(.system(size: 22, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(Color.primary)
+                                    Text(state.window.shortTitle)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background { Capsule().fill(Color(.systemGray5)) }
+                                }
+
+                                Spacer(minLength: 8)
+
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    HStack(spacing: 3) {
+                                        Text("↓")
+                                            .foregroundStyle(Color.blue)
+                                        Text(formatBytes(state.totalDownload))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    HStack(spacing: 3) {
+                                        Text("↑")
+                                            .foregroundStyle(Color.purple)
+                                        Text(formatBytes(state.totalUpload))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .monospacedDigit()
+                            }
+                            .padding(.bottom, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        let preview = Array(state.apps.prefix(3))
+                        if !preview.isEmpty {
+                            let denominator = max(state.totalBytes, state.apps.first?.total ?? 1, 1)
+                            CardRule()
+                            ForEach(preview) { app in
+                                if app.id != preview.first?.id { CardRule(leading: 42) }
+                                NavigationLink {
+                                    DpiAppDetailView(app: app, window: state.window)
+                                } label: {
+                                    dpiPreviewRow(app, shareTotal: denominator)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        CardRule()
+                        Button { showDpiStats = true } label: {
+                            HStack(spacing: 5) {
+                                Text("查看全部统计")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Color(.systemBlue))
+                                Spacer(minLength: 6)
+                                Text("\(state.apps.count) 个应用")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(.secondaryLabel))
+                                    .monospacedDigit()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color(.tertiaryLabel))
+                            }
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             } placeholder: {
-                // 4 行双列 + DNS 单列 + 累计流量双列，与真实结构严格同型同高。
-                metricsSkeleton([2, 2, 2, 2, 1, 2])
+                dpiSkeleton
             }
-            // **v2.9.5 去掉「重新连接」**（用户 2026-11-15：「去掉上网瓦片的重新连接按钮」）。
-            // 它一直是这一卡里唯一的动作，和下面「设备」区的操作挤在一起看着像两套东西；
-            // 真要重连，断开再把中继切一下也能做到，不值得在这一卡里留一颗按钮。
         }
     }
 
-    /// 「上级网络」那一格：中继是 SSID，热点共享是手机型号。
-    ///
-    /// 以前这一格只认 `upstreamSSID`，热点共享上网时它会空着写「—」，
-    /// 而「方式」那一格明明写着「热点共享」——同一行自相矛盾（v3.2.2）。
-    private var upstreamName: String {
-        switch info.uplink {
-        case .tethering:
-            let model = info.repeater.usbUplink?.label ?? ""
-            return model.isEmpty ? "—" : model
-        case .repeater:
-            return info.upstreamSSID.isEmpty ? "—" : info.upstreamSSID
-        case .wired, .none:
-            return "—"
+    private func dpiPreviewRow(_ app: DpiAppTraffic, shareTotal: Double) -> some View {
+        let fraction = max(0, min(1, app.total / shareTotal))
+        let pctText = fraction * 100 >= 0.1
+            ? String(format: "%.1f%%", fraction * 100)
+            : "<0.1%"
+
+        return HStack(spacing: 10) {
+            DpiAppIconView(iconURL: app.iconURL, name: app.displayName, appId: app.applicationId, size: 30)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(app.displayName)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.08))
+                        Capsule()
+                            .fill(Color.blue)
+                            .frame(width: max(3, geo.size.width * CGFloat(fraction)))
+                    }
+                }
+                .frame(height: 3.5)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(formatBytes(app.total))
+                    .font(.system(size: 13, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.primary)
+                Text(pctText)
+                    .font(.system(size: 10.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
         }
+        .padding(.vertical, 9)
+        .contentShape(Rectangle())
     }
 
-    private func durationLabel(_ seconds: Double) -> String {
-        let total = Int(max(seconds, 0))
-        let days = total / 86400
-        let hours = (total % 86400) / 3600
-        let minutes = (total % 3600) / 60
-        if days > 0 { return "\(days) 天 \(hours) 小时" }
-        if hours > 0 { return "\(hours) 小时 \(minutes) 分" }
-        return "\(minutes) 分钟"
-    }
+    private var dpiSkeleton: some View {
+        VStack(spacing: 0) {
+            HStack {
+                SkeletonBar(width: 96, height: 20, radius: 6)
+                Spacer()
+                SkeletonBar(width: 68, height: 14)
+            }
+            .frame(height: 28)
+            .padding(.bottom, 10)
 
-    /// 「信号」那一格：`-58 dBm · 强`。
-    ///
-    /// **v3.0.8 改**（用户 2026-11-16 03:05：「信号的字体不要颜色，加上强中弱」）：
-    /// 原来数值按强度上绿/橙/红，一屏里就那三个数字最跳，和「只有开关是蓝的」那套规矩也冲突。
-    /// 现在值一律走默认色，强弱改用文字说。阈值沿用上色时的分界：
-    /// **≥ -55 强 / ≥ -70 中 / 其余弱**，别改数值——用户已经按这三档认了。
-    private func signalText(_ dbm: Int) -> String {
-        guard dbm != 0 else { return "—" }
-        return "\(dbm) dBm · \(signalGrade(dbm))"
-    }
-
-    private func signalGrade(_ dbm: Int) -> String {
-        if dbm >= -55 { return "强" }
-        if dbm >= -70 { return "中" }
-        return "弱"
+            ForEach(0..<3, id: \.self) { idx in
+                if idx > 0 { CardRule(leading: 42) }
+                HStack(spacing: 10) {
+                    SkeletonBar(width: 30, height: 30, radius: 8)
+                    VStack(alignment: .leading, spacing: 5) {
+                        SkeletonBar(width: 82, height: 12)
+                        SkeletonBar(width: 120, height: 4)
+                    }
+                    Spacer()
+                    SkeletonBar(width: 56, height: 12)
+                }
+                .padding(.vertical, 9)
+            }
+        }
     }
 
     // MARK: - 无线（v3.0.0）
@@ -1062,27 +1172,6 @@ struct NetworkView: View {
         .background { topologyPanel }
     }
 
-    /// 数据网格（`metricGrid`）的占位：按行指定列数，行高与真内容一致。
-    private func metricsSkeleton(_ columnsPerRow: [Int]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(columnsPerRow.enumerated()), id: \.offset) { index, columns in
-                if index > 0 { divider }
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(0..<max(1, columns), id: \.self) { _ in
-                        VStack(alignment: .leading, spacing: 3) {
-                            SkeletonBar(width: 32, height: 10)
-                                .frame(height: 14, alignment: .leading)
-                            SkeletonBar(width: columns == 1 ? 164 : 84, height: 13)
-                                .frame(height: 18, alignment: .leading)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(.vertical, 9)
-            }
-        }
-    }
-
     /// 无线卡的占位：两行「SSID + 频段详情」加开关占位，与 `wifiRowView` 同高。
     private var wifiSkeleton: some View {
         VStack(spacing: 0) {
@@ -1111,44 +1200,6 @@ struct NetworkView: View {
         CardPanel(title, icon: icon, trailing: trailing, action: trailingAction) {
             content()
         }
-    }
-
-    /// 多列数据网格：标签小字在上、值在下。比「标题 …… 值」省一半高度，
-    /// 而且同一列的值左边缘齐平，扫起来不跳。列数由每行的元素个数决定。
-    ///
-    /// **字号统一**（v2.9.1）：标签 12pt、值 15pt，一个尺寸到底。
-    /// 值放不下时最多缩到 0.85 倍，并且从**尾部**截断——原来从中间截，
-    /// 「↓ 366.0…↑ 62.9 GB」那种半截数字最让人看不懂。
-    private func metricGrid(_ rows: [[(String, String, Color?)]]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(rows.indices, id: \.self) { index in
-                let row = rows[index]
-                if index > 0 { divider }
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(row.indices, id: \.self) { column in
-                        metricCell(row[column].0, row[column].1, row[column].2)
-                    }
-                }
-                .padding(.vertical, 9)
-            }
-        }
-    }
-
-    private func metricCell(_ label: String, _ value: String, _ color: Color?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Text(value)
-                .font(.system(size: 15))
-                .foregroundStyle(color ?? Color.primary)
-                .monospacedDigit()
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .minimumScaleFactor(0.85)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// 卡片底部的动作行：左图标 + 文字，整行可点，忙的时候转圈。

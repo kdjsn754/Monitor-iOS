@@ -60,17 +60,21 @@ struct UplinkSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if busy || refreshing {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button {
-                        Task { await refreshNow() }
-                    } label: {
+                Button {
+                    Task { await refreshNow() }
+                } label: {
+                    ZStack {
                         Image(systemName: "arrow.clockwise")
+                            .opacity((busy || refreshing) ? 0 : 1)
+                        ProgressView()
+                            .controlSize(.small)
+                            .opacity((busy || refreshing) ? 1 : 0)
                     }
-                    .navBarTint()
-                    .accessibilityLabel("刷新上网状态")
+                    .frame(width: 22, height: 22)
                 }
+                .disabled(busy || refreshing)
+                .navBarTint()
+                .accessibilityLabel("刷新上网状态")
             }
         }
         .onAppear(perform: seed)
@@ -231,15 +235,6 @@ struct UplinkSettingsView: View {
             }
 
             if showMetrics {
-                if isMainExit, !trafficLine.isEmpty {
-                    Text(trafficLine)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-
                 CardRule()
 
                 HStack(alignment: .top, spacing: 12) {
@@ -250,14 +245,30 @@ struct UplinkSettingsView: View {
                 CardRule()
 
                 HStack(alignment: .top, spacing: 12) {
+                    MetricCell(label: "协商速率", value: isMainExit ? emptyDash(info.upstreamRate) : "—")
+                    MetricCell(label: "活跃会话", value: (isMainExit && info.connections > 0) ? "\(info.connections)" : "—")
+                }
+
+                CardRule()
+
+                HStack(alignment: .top, spacing: 12) {
                     MetricCell(label: "在线时长",
                                value: (isMainExit && info.uplinkUptime > 0) ? durationLabel(info.uplinkUptime) : "—")
                     MetricCell(label: "BSSID", value: bssidText)
                 }
 
-                if isMainExit, !info.uplinkDNS.isEmpty {
+                if isMainExit {
+                    if !info.uplinkDNS.isEmpty {
+                        CardRule()
+                        MetricCell(label: "DNS", value: info.uplinkDNS.prefix(2).joined(separator: "  "))
+                    }
+
                     CardRule()
-                    MetricCell(label: "DNS", value: info.uplinkDNS.prefix(2).joined(separator: "  "))
+
+                    HStack(alignment: .top, spacing: 12) {
+                        MetricCell(label: "↓ 累计下载", value: info.wanRxTotal > 0 ? formatBytes(info.wanRxTotal) : "—")
+                        MetricCell(label: "↑ 累计上传", value: info.wanTxTotal > 0 ? formatBytes(info.wanTxTotal) : "—")
+                    }
                 }
             }
 
@@ -510,15 +521,6 @@ struct UplinkSettingsView: View {
                 UplinkPill(text: pill.0, tone: pill.1)
             }
 
-            if isMainExit, !trafficLine.isEmpty {
-                Text(trafficLine)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-
             CardRule()
 
             HStack(alignment: .top, spacing: 12) {
@@ -545,7 +547,16 @@ struct UplinkSettingsView: View {
                 CardRule()
                 HStack(alignment: .top, spacing: 12) {
                     MetricCell(label: "在线时长", value: info.uplinkUptime > 0 ? durationLabel(info.uplinkUptime) : "—")
-                    MetricCell(label: "DNS", value: emptyDash(info.uplinkDNS.prefix(2).joined(separator: "  ")))
+                    MetricCell(label: "活跃会话", value: info.connections > 0 ? "\(info.connections)" : "—")
+                }
+
+                CardRule()
+                MetricCell(label: "DNS", value: emptyDash(info.uplinkDNS.prefix(2).joined(separator: "  ")))
+
+                CardRule()
+                HStack(alignment: .top, spacing: 12) {
+                    MetricCell(label: "↓ 累计下载", value: info.wanRxTotal > 0 ? formatBytes(info.wanRxTotal) : "—")
+                    MetricCell(label: "↑ 累计上传", value: info.wanTxTotal > 0 ? formatBytes(info.wanTxTotal) : "—")
                 }
             }
 
@@ -657,15 +668,6 @@ struct UplinkSettingsView: View {
                     UplinkPill(text: pill.0, tone: pill.1)
                 }
 
-                if isMainExit, !trafficLine.isEmpty {
-                    Text(trafficLine)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-
                 CardRule()
 
                 HStack(alignment: .top, spacing: 12) {
@@ -676,8 +678,20 @@ struct UplinkSettingsView: View {
                 if isMainExit {
                     CardRule()
                     HStack(alignment: .top, spacing: 12) {
+                        MetricCell(label: "默认网关", value: emptyDash(info.uplinkGateway))
+                        MetricCell(label: "活跃会话", value: info.connections > 0 ? "\(info.connections)" : "—")
+                    }
+
+                    CardRule()
+                    HStack(alignment: .top, spacing: 12) {
                         MetricCell(label: "在线时长", value: info.uplinkUptime > 0 ? durationLabel(info.uplinkUptime) : "—")
                         MetricCell(label: "DNS", value: emptyDash(info.uplinkDNS.prefix(2).joined(separator: "  ")))
+                    }
+
+                    CardRule()
+                    HStack(alignment: .top, spacing: 12) {
+                        MetricCell(label: "↓ 累计下载", value: info.wanRxTotal > 0 ? formatBytes(info.wanRxTotal) : "—")
+                        MetricCell(label: "↑ 累计上传", value: info.wanTxTotal > 0 ? formatBytes(info.wanTxTotal) : "—")
                     }
                 }
 
@@ -911,15 +925,6 @@ struct UplinkSettingsView: View {
     }
 
     // MARK: - 通用显示工具
-
-    private var trafficLine: String {
-        var parts: [String] = []
-        if !info.uplinkInterface.isEmpty { parts.append(info.uplinkInterface) }
-        if info.connections > 0 { parts.append("\(info.connections) 会话") }
-        if info.wanRxTotal > 0 { parts.append("↓ \(formatBytes(info.wanRxTotal))") }
-        if info.wanTxTotal > 0 { parts.append("↑ \(formatBytes(info.wanTxTotal))") }
-        return parts.joined(separator: " · ")
-    }
 
     private var tetherOn: Bool {
         info.uplink == .tethering || (rep.usbUplink?.connected ?? false)
