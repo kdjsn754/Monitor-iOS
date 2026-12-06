@@ -132,6 +132,16 @@ final class AppModel {
     var ledBusy = false
     /// 正在发送重启路由器指令。
     var rebootingRouter = false
+    /// 当前固件是否支持 GL.iNet DPI 数据统计（`/usr/lib/oui-httpd/rpc/flow_statistics`）。
+    var dpiSupported = false
+    /// DPI 数据统计当前配置开关状态（供设置页条目与快捷入口读取）。
+    var dpiEnabled = false
+    /// DPI 数据统计页聚合状态（只在页面打开或操作时按需拉取，不进 2 秒轮询）。
+    var dpiState = DpiOverviewState()
+    /// 正在加载 DPI 数据统计总览。
+    var dpiLoading = false
+    /// 正在切换 DPI 数据统计开关或清空数据（避免连点）。
+    var dpiBusy = false
 
     var openClash = OpenClashInfo()
     /// OpenClash 的完整状态（装没装、代理模式、配置列表）是否已经成功问过一次。
@@ -857,6 +867,11 @@ final class AppModel {
         ledEnabled = false
         ledBusy = false
         rebootingRouter = false
+        dpiSupported = false
+        dpiEnabled = false
+        dpiState = DpiOverviewState()
+        dpiLoading = false
+        dpiBusy = false
     }
 
     /// 有系统浮层（相册选择器 / 裁切页）盖在屏幕上时为真。
@@ -3980,6 +3995,8 @@ private struct NetVap {
                 value.firmware = parseRelease(sections["RELEASE"] ?? "")
             }
             routerInfo = value
+            dpiSupported = (firstLine(sections["DPI"]) == "1")
+            dpiEnabled = (firstLine(sections["DPIEN"]) == "1")
             // 命令执行成功且返回了段数据就算问过（极简固件即使缺某些字段也不卡死骨架）。
             if !sections.isEmpty || !value.model.isEmpty || !value.hostname.isEmpty || !value.kernel.isEmpty {
                 infoLoaded = true
@@ -5268,6 +5285,401 @@ private struct NetVap {
         }
     }
 
+    // MARK: - DPI 数据统计（v3.9.0）
+
+    private func glSessionCallCommand(module: String, funcName: String, params: [String: Any]) -> String {
+        let payload: [String: Any] = [
+            "module": module,
+            "func": funcName,
+            "params": params
+        ]
+        let jsonString: String
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+           let str = String(data: data, encoding: .utf8) {
+            jsonString = str
+        } else {
+            jsonString = "{\"module\":\"\(module)\",\"func\":\"\(funcName)\",\"params\":{}}"
+        }
+        return "ubus call gl-session call \(shQuote(jsonString)) 2>/dev/null || true"
+    }
+
+    private func parseGlSessionResult(_ text: String) -> [String: Any]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let start = trimmed.firstIndex(of: "{"),
+              let end = trimmed.lastIndex(of: "}"),
+              start <= end else { return nil }
+        let slice = String(trimmed[start...end])
+        guard let data = slice.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let result = root["result"] as? [String: Any] {
+            return result
+        }
+        return nil
+    }
+
+    private func dpiDouble(_ any: Any?) -> Double {
+        if let v = any as? Double { return v }
+        if let v = any as? Int64 { return Double(v) }
+        if let v = any as? Int { return Double(v) }
+        if let v = any as? NSNumber { return v.doubleValue }
+        if let s = any as? String, let v = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return v
+        }
+        return 0
+    }
+
+    private func dpiInt(_ any: Any?) -> Int {
+        if let v = any as? Int { return v }
+        if let v = any as? NSNumber { return v.intValue }
+        if let s = any as? String, let v = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return v
+        }
+        return 0
+    }
+
+    private func dpiInt64(_ any: Any?) -> Int64 {
+        if let v = any as? Int64 { return v }
+        if let v = any as? Int { return Int64(v) }
+        if let v = any as? NSNumber { return v.int64Value }
+        if let s = any as? String, let v = Int64(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return v
+        }
+        return 0
+    }
+
+    private func dpiBool(_ any: Any?) -> Bool {
+        if let b = any as? Bool { return b }
+        if let n = any as? NSNumber { return n.intValue != 0 }
+        if let s = any as? String {
+            let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return lower == "1" || lower == "true"
+        }
+        return false
+    }
+
+    private func dpiString(_ any: Any?) -> String {
+        if let s = any as? String { return s }
+        if let n = any as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    private func parseDpiBuckets(_ raw: Any?) -> [DpiTimeBucket] {
+        guard let list = raw as? [[String: Any]] else { return [] }
+        return list.map { item in
+            let dl = dpiDouble(item["download"])
+            let ul = dpiDouble(item["upload"])
+            let tot = dpiDouble(item["total"])
+            return DpiTimeBucket(
+                startTime: dpiInt(item["start_time"]),
+                endTime: dpiInt(item["end_time"]),
+                download: dl,
+                upload: ul,
+                total: tot > 0 ? tot : (dl + ul)
+            )
+        }
+        .sorted { $0.startTime < $1.startTime }
+    }
+
+    private func parseDpiClients(_ raw: Any?) -> [DpiClientTraffic] {
+        // 固件空记录时 Lua cjson 会将空表编码成 JSON 数组 `[]`；有数据时才是对象字典。
+        guard let dict = raw as? [String: Any] else { return [] }
+        var out: [DpiClientTraffic] = []
+        for (mac, value) in dict {
+            guard let info = value as? [String: Any] else { continue }
+            let dl = dpiDouble(info["download"])
+            let ul = dpiDouble(info["upload"])
+            let tot = dpiDouble(info["total"])
+            out.append(DpiClientTraffic(
+                mac: mac.uppercased(),
+                hostname: dpiString(info["hostname"]),
+                download: dl,
+                upload: ul,
+                total: tot > 0 ? tot : (dl + ul),
+                packets: dpiInt64(info["packets"]),
+                lastActiveTime: dpiInt(info["last_active_time"]),
+                lastActiveRelative: dpiString(info["last_active_relative"])
+            ))
+        }
+        return out.sorted { $0.total > $1.total }
+    }
+
+    /// 按需读取 DPI 引擎状态、版本、数据统计开关以及指定时间窗口的流量总览（不进 2 秒轮询）。
+    func refreshDpiOverview(window: DpiTimeWindow? = nil) async {
+        let targetWindow = window ?? dpiState.window
+        if dpiState.window != targetWindow {
+            dpiState.window = targetWindow
+        }
+        guard connected else { return }
+
+        dpiLoading = true
+        defer { dpiLoading = false }
+
+        let statusCmd = glSessionCallCommand(module: "dpi", funcName: "get_dpi_status", params: [:])
+        let cfgCmd = glSessionCallCommand(module: "dpi", funcName: "get_dpi_config", params: [:])
+        let ruleCmd = glSessionCallCommand(module: "flow_statistics", funcName: "get_statistics_rule", params: [:])
+        let flowCmd = glSessionCallCommand(
+            module: "flow_statistics",
+            funcName: "get_flow_statistics",
+            params: ["time": targetWindow.rawValue, "type": "app"]
+        )
+        let allCmd = glSessionCallCommand(
+            module: "flow_statistics",
+            funcName: "get_app_flow_statistics",
+            params: ["time": targetWindow.rawValue, "application_id": "-1", "application_name": "all_traffic"]
+        )
+
+        let script = """
+        echo @@DPI_STATUS
+        \(statusCmd)
+        echo @@DPI_CFG
+        \(cfgCmd)
+        echo @@DPI_RULE
+        \(ruleCmd)
+        echo @@DPI_FLOW
+        \(flowCmd)
+        echo @@DPI_ALL
+        \(allCmd)
+        """
+
+        do {
+            let output = try await execute(script, timeout: 15)
+            let sections = parseSections(output)
+
+            var next = dpiState
+            next.window = targetWindow
+
+            if let statusRes = parseGlSessionResult(sections["DPI_STATUS"] ?? "") {
+                next.engine.ready = (dpiString(statusRes["status"]) == "1")
+                let statusLib = dpiString(statusRes["lib_version"])
+                if !statusLib.isEmpty {
+                    next.engine.libVersion = statusLib
+                }
+            }
+            if let cfgRes = parseGlSessionResult(sections["DPI_CFG"] ?? "") {
+                let ota = dpiString(cfgRes["ota_version"])
+                if !ota.isEmpty { next.engine.programVersion = ota }
+                let cfgLib = dpiString(cfgRes["lib_version"])
+                if !cfgLib.isEmpty { next.engine.libVersion = cfgLib }
+            }
+
+            if let ruleRes = parseGlSessionResult(sections["DPI_RULE"] ?? "") {
+                next.enabled = dpiBool(ruleRes["enable"])
+                dpiEnabled = next.enabled
+            }
+
+            if next.enabled {
+                var parsedApps: [DpiAppTraffic] = []
+                var foundAllDownload: Double = 0
+                var foundAllUpload: Double = 0
+                var foundAllTotal: Double = 0
+                var hasAllTraffic = false
+
+                if let flowRes = parseGlSessionResult(sections["DPI_FLOW"] ?? ""),
+                   let appList = flowRes["applications"] as? [[String: Any]] {
+                    for item in appList {
+                        let appId = dpiString(item["application_id"])
+                        let appName = dpiString(item["application_name"])
+                        let label = dpiString(item["label"])
+                        let icon = dpiString(item["icon"])
+                        let dl = dpiDouble(item["download"])
+                        let ul = dpiDouble(item["upload"])
+                        let totRaw = dpiDouble(item["total"])
+                        let tot = totRaw > 0 ? totRaw : (dl + ul)
+                        let packets = dpiInt64(item["packets"])
+
+                        if appId == "-1" || appName == "all_traffic" {
+                            hasAllTraffic = true
+                            foundAllDownload = dl
+                            foundAllUpload = ul
+                            foundAllTotal = tot
+                        } else {
+                            parsedApps.append(DpiAppTraffic(
+                                applicationId: appId,
+                                applicationName: appName,
+                                label: label,
+                                iconURL: icon,
+                                download: dl,
+                                upload: ul,
+                                total: tot,
+                                packets: packets
+                            ))
+                        }
+                    }
+                }
+
+                parsedApps.sort { $0.total > $1.total }
+                next.apps = parsedApps
+
+                if hasAllTraffic {
+                    next.totalDownload = foundAllDownload
+                    next.totalUpload = foundAllUpload
+                    next.totalBytes = foundAllTotal
+                } else {
+                    let sumDl = parsedApps.reduce(0) { $0 + $1.download }
+                    let sumUl = parsedApps.reduce(0) { $0 + $1.upload }
+                    next.totalDownload = sumDl
+                    next.totalUpload = sumUl
+                    next.totalBytes = sumDl + sumUl
+                }
+
+                if let allRes = parseGlSessionResult(sections["DPI_ALL"] ?? "") {
+                    next.buckets = parseDpiBuckets(allRes["time_series"])
+                    next.clients = parseDpiClients(allRes["mac_addresses"])
+                } else {
+                    next.buckets = []
+                    next.clients = []
+                }
+            } else {
+                next.totalDownload = 0
+                next.totalUpload = 0
+                next.totalBytes = 0
+                next.apps = []
+                next.buckets = []
+                next.clients = []
+            }
+
+            next.loaded = true
+            next.error = nil
+            dpiState = next
+        } catch {
+            dpiState.loaded = true
+            dpiState.error = describe(error)
+        }
+    }
+
+    /// 读取单个应用在指定时间窗口下的详情（分时曲线、设备访问列表、应用介绍等）。
+    func fetchDpiAppDetail(app: DpiAppTraffic, window: DpiTimeWindow) async -> (detail: DpiAppDetail?, error: String?) {
+        guard connected else { return (nil, "路由器未连接，请重新连接后再试。") }
+        let cmd = glSessionCallCommand(
+            module: "flow_statistics",
+            funcName: "get_app_flow_statistics",
+            params: [
+                "time": window.rawValue,
+                "application_id": app.applicationId,
+                "application_name": app.applicationName
+            ]
+        )
+        do {
+            let output = try await execute(cmd, timeout: 15)
+            guard let res = parseGlSessionResult(output) else {
+                return (nil, "未能解析应用详情数据。")
+            }
+            let errText = dpiString(res["error"])
+            if !errText.isEmpty {
+                return (nil, errText)
+            }
+            let totalDl = res["total_download"] != nil ? dpiDouble(res["total_download"]) : app.download
+            let totalUl = res["total_upload"] != nil ? dpiDouble(res["total_upload"]) : app.upload
+            let detail = DpiAppDetail(
+                applicationId: app.applicationId,
+                applicationName: app.applicationName,
+                label: {
+                    let s = dpiString(res["label"])
+                    return s.isEmpty ? app.displayName : s
+                }(),
+                logoURL: dpiString(res["logo"]).isEmpty ? app.iconURL : dpiString(res["logo"]),
+                url: dpiString(res["url"]),
+                desc: dpiString(res["desc"]),
+                blocked: dpiBool(res["application_block"]),
+                totalDownload: totalDl,
+                totalUpload: totalUl,
+                buckets: parseDpiBuckets(res["time_series"]),
+                clients: parseDpiClients(res["mac_addresses"])
+            )
+            return (detail, nil)
+        } catch {
+            return (nil, describe(error))
+        }
+    }
+
+    /// 切换 DPI 数据统计开关并回读确认（官方接口会自动处理硬件加速与 netifyd 联动）。
+    func setDpiFlowEnabled(_ enable: Bool) async {
+        guard connected else {
+            presentError("路由器未连接，请重新连接后再试。")
+            return
+        }
+        guard !dpiBusy else { return }
+        dpiBusy = true
+        defer { dpiBusy = false }
+
+        let setCmd = glSessionCallCommand(
+            module: "flow_statistics",
+            funcName: "set_statistics_rule",
+            params: [
+                "enable": enable,
+                "time": dpiState.window.rawValue,
+                "type": "app"
+            ]
+        )
+        let readCmd = glSessionCallCommand(
+            module: "flow_statistics",
+            funcName: "get_statistics_rule",
+            params: [:]
+        )
+        let script = """
+        \(setCmd)
+        sleep 1
+        echo @@RULE
+        \(readCmd)
+        """
+
+        do {
+            let output = try await execute(script, timeout: 20)
+            let sections = parseSections(output)
+            guard let ruleRes = parseGlSessionResult(sections["RULE"] ?? "") else {
+                presentError("未能读取数据统计规则状态，请稍后重试。")
+                return
+            }
+            let actual = dpiBool(ruleRes["enable"])
+            guard actual == enable else {
+                dpiEnabled = actual
+                dpiState.enabled = actual
+                presentError("路由器未能应用数据统计开关状态，请检查是否与其它功能冲突。")
+                return
+            }
+            dpiEnabled = enable
+            dpiState.enabled = enable
+            await refreshDpiOverview(window: dpiState.window)
+            notice = Notice(
+                kind: .ok,
+                title: enable ? "数据统计已开启" : "数据统计已关闭",
+                detail: enable ? "DPI 引擎已开始在本地统计各应用与设备流量。" : "已停止流量统计采集。"
+            )
+        } catch {
+            presentError(describe(error))
+        }
+    }
+
+    /// 清空路由器本地保存的 DPI 数据统计记录。
+    func clearDpiStatistics() async {
+        guard connected else {
+            presentError("路由器未连接，请重新连接后再试。")
+            return
+        }
+        guard !dpiBusy else { return }
+        dpiBusy = true
+        defer { dpiBusy = false }
+
+        let clearCmd = glSessionCallCommand(
+            module: "flow_statistics",
+            funcName: "clear_statistics",
+            params: [:]
+        )
+        do {
+            _ = try await execute("\(clearCmd)\nsleep 1", timeout: 20)
+            await refreshDpiOverview(window: dpiState.window)
+            notice = Notice(
+                kind: .ok,
+                title: "统计数据已清空",
+                detail: "路由器本地流量统计记录已清除。"
+            )
+        } catch {
+            presentError(describe(error))
+        }
+    }
+
     private func parseSchedule(_ sections: [String: String]) -> ScheduleState {
         var state = ScheduleState()
 
@@ -6264,6 +6676,8 @@ private extension AppModel {
         echo @@OCSECRET; uci -q get openclash.config.dashboard_password 2>/dev/null
         echo @@OCDASH; uci -q get openclash.config.default_dashboard 2>/dev/null
         echo @@OCDIRS; for d in zashboard metacubexd yacd dashboard; do [ -d "/usr/share/openclash/ui/$d" ] && echo "$d"; done
+        echo @@DPI; [ -f /usr/lib/oui-httpd/rpc/flow_statistics ] && echo 1 || echo 0
+        echo @@DPIEN; uci -q get gl_dpi_flow_statistics.global.enable 2>/dev/null || echo 0
         true
         """)
     }

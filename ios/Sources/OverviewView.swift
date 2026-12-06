@@ -7,6 +7,8 @@ struct OverviewView: View {
     /// 风扇控制页（点「风扇」那块打开，见 hardwareSection）。
     /// v1.28.28 起是 push 进来的独立页面，不再是半屏面板。
     @State private var showFanControl = false
+    /// DPI 数据统计页（v3.9.0，点「实时速度」右上角进入，仅在支持 DPI 的固件出现）。
+    @State private var showDpiStats = false
     /// 手动刷新的进行中标记。只用来把右上角按钮换成转圈 + 拦住连点，
     /// 不参与数据逻辑（数据真伪一律以 model 为准）。
     @State private var refreshing = false
@@ -78,6 +80,9 @@ struct OverviewView: View {
                 // 内容不会被压住：滚动视图会自动让出底栏的安全区（以前那句注释是误判）。
                 FanControlView()
             }
+            .navigationDestination(isPresented: $showDpiStats) {
+                DpiStatsView()
+            }
         }
     }
 
@@ -118,7 +123,12 @@ struct OverviewView: View {
     private func moduleView(_ module: OverviewModule) -> some View {
         switch module {
         case .speed:
-            moduleCard(module) { speedContent }
+            CardPanel(
+                module.title,
+                icon: module.icon,
+                trailing: model.dpiSupported ? "数据统计" : "",
+                action: model.dpiSupported ? { showDpiStats = true } : nil
+            ) { speedContent }
         case .hardware:
             moduleCard(module) { hardwareContent }
         case .flash:

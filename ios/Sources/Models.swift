@@ -1879,3 +1879,141 @@ struct PollConfiguration {
         }
     }
 }
+
+// MARK: - DPI 数据统计（v3.9.0）
+
+/// DPI 流量统计时间窗口（与固件 `flow_statistics` RPC 参数一致）。
+enum DpiTimeWindow: String, CaseIterable, Identifiable {
+    case hour
+    case day
+    case week
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .hour: return "过去 1 小时"
+        case .day: return "过去 1 天"
+        case .week: return "过去 7 天"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .hour: return "1 小时"
+        case .day: return "1 天"
+        case .week: return "7 天"
+        }
+    }
+}
+
+/// DPI 引擎基础状态与版本信息。
+struct DpiEngineInfo: Equatable {
+    var ready = false
+    var programVersion = ""
+    var libVersion = ""
+}
+
+/// 单个应用或协议在指定时间窗口内的累计流量统计。
+struct DpiAppTraffic: Identifiable, Equatable, Hashable {
+    var applicationId: String
+    var applicationName: String
+    var label: String
+    var iconURL: String
+    var download: Double
+    var upload: Double
+    var total: Double
+    var packets: Int64
+
+    var id: String { "\(applicationId):\(applicationName)" }
+
+    var displayName: String {
+        let lowerName = applicationName.lowercased()
+        let lowerLabel = label.lowercased()
+        if lowerName == "all_traffic" || lowerLabel == "all traffic" {
+            return "全部流量"
+        }
+        if lowerName == "other" || lowerLabel == "other" {
+            return "其他流量"
+        }
+        if !label.isEmpty {
+            return label
+        }
+        return applicationName.isEmpty ? "未知应用" : applicationName
+    }
+}
+
+/// 分时流量统计桶。
+struct DpiTimeBucket: Identifiable, Equatable {
+    var startTime: Int
+    var endTime: Int
+    var download: Double
+    var upload: Double
+    var total: Double
+
+    var id: Int { startTime }
+}
+
+/// 单个终端设备在统计周期内的累计流量明细。
+struct DpiClientTraffic: Identifiable, Equatable {
+    var mac: String
+    var hostname: String
+    var download: Double
+    var upload: Double
+    var total: Double
+    var packets: Int64
+    var lastActiveTime: Int
+    var lastActiveRelative: String
+
+    var id: String { mac.uppercased() }
+
+    /// 将固件返回的英文相对时间（`just now` / `N minutes ago` 等）转为简体中文。
+    var localizedLastActive: String {
+        let trimmed = lastActiveRelative.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower == "just now" { return "刚刚" }
+        if lower.hasSuffix(" minutes ago") || lower.hasSuffix(" minute ago") {
+            let num = trimmed.split(separator: " ").first.map(String.init) ?? ""
+            return num.isEmpty ? trimmed : "\(num) 分钟前"
+        }
+        if lower.hasSuffix(" hours ago") || lower.hasSuffix(" hour ago") {
+            let num = trimmed.split(separator: " ").first.map(String.init) ?? ""
+            return num.isEmpty ? trimmed : "\(num) 小时前"
+        }
+        if lower.hasSuffix(" days ago") || lower.hasSuffix(" day ago") {
+            let num = trimmed.split(separator: " ").first.map(String.init) ?? ""
+            return num.isEmpty ? trimmed : "\(num) 天前"
+        }
+        return trimmed
+    }
+}
+
+/// 单个应用的深入流量详情。
+struct DpiAppDetail: Equatable {
+    var applicationId: String
+    var applicationName: String
+    var label: String
+    var logoURL: String
+    var url: String
+    var desc: String
+    var blocked: Bool
+    var totalDownload: Double
+    var totalUpload: Double
+    var buckets: [DpiTimeBucket]
+    var clients: [DpiClientTraffic]
+}
+
+/// 数据统计总览聚合状态。
+struct DpiOverviewState: Equatable {
+    var loaded = false
+    var enabled = false
+    var engine = DpiEngineInfo()
+    var window: DpiTimeWindow = .day
+    var totalDownload: Double = 0
+    var totalUpload: Double = 0
+    var totalBytes: Double = 0
+    var apps: [DpiAppTraffic] = []
+    var buckets: [DpiTimeBucket] = []
+    var clients: [DpiClientTraffic] = []
+    var error: String? = nil
+}
