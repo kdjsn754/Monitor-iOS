@@ -55,19 +55,15 @@ struct DpiStatsView: View {
         .navigationTitle("数据统计")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .navigationDestination(for: DpiAppTraffic.self) { app in
+            DpiAppDetailView(app: app, window: model.dpiState.window)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     Task { await model.refreshDpiOverview(window: model.dpiState.window) }
                 } label: {
-                    ZStack {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .opacity(model.dpiLoading ? 0 : 1)
-                        ProgressView()
-                            .controlSize(.small)
-                            .opacity(model.dpiLoading ? 1 : 0)
-                    }
-                    .frame(width: 22, height: 22)
+                    Image(systemName: "arrow.triangle.2.circlepath")
                 }
                 .disabled(!model.connected || model.dpiBusy || model.dpiLoading)
                 .navBarTint()
@@ -83,6 +79,12 @@ struct DpiStatsView: View {
                 .navBarTint()
                 .accessibilityLabel("清空统计数据")
             }
+        }
+        .onAppear {
+            model.pushSecondarySuspend()
+        }
+        .onDisappear {
+            model.popSecondarySuspend()
         }
         .overlay {
             if confirmClear {
@@ -110,6 +112,9 @@ struct DpiStatsView: View {
         }
         .task {
             if !model.dpiState.loaded {
+                // 让出 push 动画首帧，避免切入数据统计页卡顿。
+                try? await Task.sleep(for: .milliseconds(260))
+                if Task.isCancelled || model.dpiState.loaded { return }
                 await model.refreshDpiOverview()
             }
         }
@@ -455,12 +460,10 @@ struct DpiStatsView: View {
                     .padding(.vertical, 16)
             } else {
                 let denominator = max(state.totalBytes, state.apps.first?.total ?? 1, 1)
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(Array(list.enumerated()), id: \.element.id) { index, app in
                         if index > 0 { CardRule(leading: 44) }
-                        NavigationLink {
-                            DpiAppDetailView(app: app, window: state.window)
-                        } label: {
+                        NavigationLink(value: app) {
                             appRow(app, shareTotal: denominator)
                         }
                         .buttonStyle(.plain)
@@ -476,22 +479,37 @@ struct DpiStatsView: View {
         let topFive = Array(state.apps.prefix(5))
         let topSum = topFive.reduce(0) { $0 + $1.total }
         let rest = max(0, total - topSum)
+        let hasRest = rest > 0 && state.apps.count > 5
 
         return VStack(alignment: .leading, spacing: 8) {
-            GeometryReader { geo in
-                let width = max(1, geo.size.width)
-                HStack(spacing: 2) {
-                    ForEach(Array(topFive.enumerated()), id: \.element.id) { idx, item in
-                        let w = max(4, width * CGFloat(item.total / total))
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(palette[idx % palette.count])
-                            .frame(width: w)
+            Canvas { context, size in
+                let width = max(1, size.width)
+                let height = size.height
+                let gap: CGFloat = 2
+                let segCount = topFive.count + (hasRest ? 1 : 0)
+                guard segCount > 0 else { return }
+                let usableWidth = max(1, width - gap * CGFloat(max(0, segCount - 1)))
+                var cursor: CGFloat = 0
+
+                for (idx, item) in topFive.enumerated() {
+                    let w = max(4, usableWidth * CGFloat(item.total / total))
+                    let drawW = min(w, max(0, width - cursor))
+                    if drawW > 0 {
+                        let rect = CGRect(x: cursor, y: 0, width: drawW, height: height)
+                        context.fill(
+                            Path(roundedRect: rect, cornerRadius: 2),
+                            with: .color(palette[idx % palette.count])
+                        )
                     }
-                    if rest > 0 && state.apps.count > 5 {
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(Color(.systemGray4))
-                            .frame(maxWidth: .infinity)
-                    }
+                    cursor += w + gap
+                }
+
+                if hasRest, cursor < width {
+                    let rect = CGRect(x: cursor, y: 0, width: max(2, width - cursor), height: height)
+                    context.fill(
+                        Path(roundedRect: rect, cornerRadius: 2),
+                        with: .color(Color(.systemGray4))
+                    )
                 }
             }
             .frame(height: 8)
@@ -588,16 +606,15 @@ struct DpiStatsView: View {
                     }
                 }
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                Capsule()
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                    .overlay(alignment: .leading) {
                         Capsule()
                             .fill(Color.blue)
-                            .frame(width: max(3, geo.size.width * CGFloat(fraction)))
+                            .scaleEffect(x: max(0.015, CGFloat(fraction)), y: 1, anchor: .leading)
                     }
-                }
-                .frame(height: 3.5)
+                    .clipShape(Capsule())
+                    .frame(height: 3.5)
 
                 Text("↓ \(formatBytes(app.download))  ↑ \(formatBytes(app.upload))")
                     .font(.system(size: 11))
@@ -636,22 +653,20 @@ struct DpiStatsView: View {
                 .padding(.vertical, 18)
         } else {
             let denominator = max(state.totalBytes, state.clients.first?.total ?? 1, 1)
-            VStack(spacing: 0) {
+            let clientMap = Dictionary(
+                model.network.clients.map { ($0.mac.uppercased(), $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            LazyVStack(spacing: 0) {
                 ForEach(Array(state.clients.enumerated()), id: \.element.id) { index, item in
                     if index > 0 { CardRule(leading: 44) }
-                    clientRow(item, shareTotal: denominator)
+                    clientRow(item, shareTotal: denominator, netClient: clientMap[item.mac.uppercased()])
                 }
             }
         }
     }
 
-    private func matchedClient(for mac: String) -> NetClient? {
-        let key = mac.uppercased()
-        return model.network.clients.first { $0.mac.uppercased() == key }
-    }
-
-    private func clientRow(_ item: DpiClientTraffic, shareTotal: Double) -> some View {
-        let netClient = matchedClient(for: item.mac)
+    private func clientRow(_ item: DpiClientTraffic, shareTotal: Double, netClient: NetClient?) -> some View {
         let title: String = {
             if let netClient, !netClient.displayName.isEmpty {
                 return netClient.displayName
@@ -701,16 +716,15 @@ struct DpiStatsView: View {
                     }
                 }
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                Capsule()
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                    .overlay(alignment: .leading) {
                         Capsule()
                             .fill(tint)
-                            .frame(width: max(3, geo.size.width * CGFloat(fraction)))
+                            .scaleEffect(x: max(0.015, CGFloat(fraction)), y: 1, anchor: .leading)
                     }
-                }
-                .frame(height: 3.5)
+                    .clipShape(Capsule())
+                    .frame(height: 3.5)
 
                 Text("↓ \(formatBytes(item.download))  ↑ \(formatBytes(item.upload))\(activeSuffix)")
                     .font(.system(size: 11))
@@ -773,14 +787,7 @@ struct DpiAppDetailView: View {
                 Button {
                     Task { await loadDetail() }
                 } label: {
-                    ZStack {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .opacity(loading ? 0 : 1)
-                        ProgressView()
-                            .controlSize(.small)
-                            .opacity(loading ? 1 : 0)
-                    }
-                    .frame(width: 22, height: 22)
+                    Image(systemName: "arrow.triangle.2.circlepath")
                 }
                 .disabled(loading)
                 .navBarTint()
@@ -788,6 +795,9 @@ struct DpiAppDetailView: View {
             }
         }
         .task {
+            // 等待 push 转场动画完成首帧再发起加载，避免切页瞬间掉帧。
+            try? await Task.sleep(for: .milliseconds(240))
+            if Task.isCancelled { return }
             await loadDetail()
         }
     }
@@ -1137,18 +1147,35 @@ private struct DpiBarChart: View {
         .foregroundStyle(.secondary)
     }
 
-    private func formatAxisTime(_ unix: Int) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(unix))
+    private static let axisDayFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "zh_CN")
-        fmt.dateFormat = window == .week ? "M/d" : "HH:mm"
+        fmt.dateFormat = "M/d"
+        return fmt
+    }()
+
+    private static let bucketDayFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        fmt.dateFormat = "M月d日"
+        return fmt
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
+    private func formatAxisTime(_ unix: Int) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(unix))
+        let fmt = window == .week ? Self.axisDayFormatter : Self.timeFormatter
         return fmt.string(from: date)
     }
 
     private func formatBucketRange(_ bucket: DpiTimeBucket) -> String {
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "zh_CN")
-        fmt.dateFormat = window == .week ? "M月d日" : "HH:mm"
+        let fmt = window == .week ? Self.bucketDayFormatter : Self.timeFormatter
         let s = fmt.string(from: Date(timeIntervalSince1970: TimeInterval(bucket.startTime)))
         if window == .week { return s }
         let e = fmt.string(from: Date(timeIntervalSince1970: TimeInterval(bucket.endTime)))

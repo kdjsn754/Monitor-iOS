@@ -77,6 +77,7 @@ private final class BounceTuningView: UIView {
     /// `contentOffset` / `transform`。v2.3.0 试过，整片界面的点击全部错位（原因见文件头注释）。
     func apply() {
         guard let scroll = scrollView() else { return }
+        ScrollBoostCenter.shared.adopt(scroll)
         // 只在确实需要时才写，避免每次布局都触发一次 setter。
         if !scroll.bounces { scroll.bounces = true }
         if scroll.alwaysBounceVertical { scroll.alwaysBounceVertical = false }

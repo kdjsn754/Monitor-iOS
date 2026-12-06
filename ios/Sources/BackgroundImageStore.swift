@@ -16,9 +16,15 @@ import ImageIO
 final class BackgroundImageStore {
     static let shared = BackgroundImageStore()
 
-    /// 已裁切、正好是整屏比例的那张——背景真正铺的就是它、也只有它。
-    /// 因为已经按屏幕比例裁好，铺的时候不会再被二次裁掉，所见即所得。
+    /// 已裁切、正好是整屏比例的那张（始终与 `displayImage` 保持同步）。
     var image: UIImage?
+
+    /// 预解码且按屏幕像素上限对齐的壁纸位图（主线程绘制零同步解码卡顿）。
+    var displayImage: UIImage?
+
+    /// 缓存好的卡片/行底填充不透明度与边框不透明度，消除全仓 `@AppStorage` 扇出订阅。
+    var surfaceFillAlpha: Double = 1
+    var surfaceOutlineAlpha: Double = 1
 
     /// 设置页左上角那枚 54pt 的小图。
     ///
@@ -56,7 +62,7 @@ final class BackgroundImageStore {
     /// 键名沿用 v2.4.0 的 `customBackgroundOpacity`，老用户的 0.6 升级后照样是 60%。
     var opacity: Double = 0.6
 
-    private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults = UserDefaults.standard
 
     /// v2.4.4：这三个键同时是 `@AppStorage` 的刷新信号，所以不能藏在 private enum 里。
     /// `on` / `opacity` 由视图直接读；`version` 每换一次图 +1，专门用来通知
@@ -74,22 +80,29 @@ final class BackgroundImageStore {
         if let saved = defaults.object(forKey: BackgroundImageStore.opacityKey) as? Double {
             opacity = min(max(saved, 0), 1)
         }
-        image = Self.read(Self.croppedURL)
+        let decoded = Self.loadDisplayImage(from: Self.croppedURL)
+        displayImage = decoded
+        image = decoded
         // 缩略图直接从文件按 240 出（ImageIO 不解全图），进设置页不再为一张小图
         // 把整张 2400 的位图先解一遍。
         thumbnail = BackgroundCropper.downsample(url: Self.croppedURL, maxSide: 240)
         // 文件没了（清缓存、迁移失败）就别显示「已设置」——卡片跟着空出来。
-        if image == nil { isOn = false }
+        if displayImage == nil { isOn = false }
+        syncSurfaceAlpha()
     }
 
     // MARK: - 改
 
     /// 裁完调用。`original` 传进来的是裁切前的原图，一起落盘供下次「调整」。
     func apply(cropped: UIImage, original source: UIImage?) {
-        let ready = BackgroundCropper.downscale(cropped, maxSide: 2400)
-        Self.write(ready, to: Self.croppedURL)
-        image = ready
+        let ready = BackgroundCropper.downscale(cropped, maxSide: Self.screenMaxPixelSide)
+        let prepared = ready.preparingForDisplay() ?? ready
+        image = prepared
+        displayImage = prepared
         thumbnail = BackgroundCropper.downscale(ready, maxSide: 240)
+        Task.detached(priority: .utility) {
+            Self.write(ready, to: Self.croppedURL)
+        }
 
         if let source {
             // `source` 已经是 `handlePickerItem` 里按 3000 解过的，这里只补一次落盘。
@@ -108,7 +121,7 @@ final class BackgroundImageStore {
         defaults.set(true, forKey: BackgroundImageStore.onKey)
         // 从没设过背景的人第一次选图，直接给一个「看得出有变化」的默认值。
         if opacity < 0.35 { opacity = 0.6; defaults.set(opacity, forKey: BackgroundImageStore.opacityKey) }
-        // 内存里的图已经换好，再发信号让各页的 `@AppStorage(versionKey)` 重画。
+        syncSurfaceAlpha()
         bumpVersion()
     }
 
@@ -116,20 +129,44 @@ final class BackgroundImageStore {
         try? FileManager.default.removeItem(at: Self.croppedURL)
         try? FileManager.default.removeItem(at: Self.originalURL)
         image = nil
+        displayImage = nil
         thumbnail = nil
         cachedOriginal = nil
         originalLoaded = true
         isOn = false
         defaults.set(false, forKey: BackgroundImageStore.onKey)
+        syncSurfaceAlpha()
         bumpVersion()
     }
 
-    /// 滑块每动一帧都写一次：UserDefaults 是 `@AppStorage` 的刷新信号，
-    /// 只改内存的话背景要等松手才动，用户会以为「拖了没反应」。
-    /// `UserDefaults.set` 有内存缓存，不是每帧同步刷盘，这点开销可以接受。
+    /// 滑块拖动时实时刷新 `surfaceFillAlpha` / `surfaceOutlineAlpha` 并落盘。
     func setOpacity(_ value: Double) {
         opacity = min(max(value, 0), 1)
         defaults.set(opacity, forKey: BackgroundImageStore.opacityKey)
+        syncSurfaceAlpha()
+    }
+
+    private func syncSurfaceAlpha() {
+        let nextFill = SurfaceAlpha.fill(on: isOn, value: opacity)
+        let nextOutline = SurfaceAlpha.outline(on: isOn, value: opacity)
+        if surfaceFillAlpha != nextFill { surfaceFillAlpha = nextFill }
+        if surfaceOutlineAlpha != nextOutline { surfaceOutlineAlpha = nextOutline }
+    }
+
+    /// 当前设备屏幕物理像素长边上限，用于生成刚好够清且最小内存/纹理开销的壁纸。
+    private static var screenMaxPixelSide: CGFloat {
+        let bounds = UIScreen.main.nativeBounds
+        let longest = max(bounds.width, bounds.height)
+        if longest <= 0 { return 2400 }
+        return min(max(longest, 1200), 2800)
+    }
+
+    /// 同步从磁盘通过 ImageIO 按屏幕分辨率降采样并预解码位图，避免首次切页或 push 卡顿。
+    private static func loadDisplayImage(from url: URL) -> UIImage? {
+        guard let downsampled = BackgroundCropper.downsample(url: url, maxSide: screenMaxPixelSide) else {
+            return nil
+        }
+        return downsampled.preparingForDisplay() ?? downsampled
     }
 
     /// 换图 / 删图都 +1。只盯 `on` 的话，「同一状态换一张图」是看不出来的。

@@ -10,8 +10,6 @@ import SwiftUI
 struct UplinkSettingsView: View {
     @Environment(AppModel.self) private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
     @Namespace private var modeIndicator
 
     @State private var mode: UplinkMode = .repeater
@@ -97,7 +95,7 @@ struct UplinkSettingsView: View {
     // MARK: - 顶部唯一浮游胶囊切换条
 
     private var modeBar: some View {
-        let fillAlpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
+        let fillAlpha = BackgroundImageStore.shared.surfaceFillAlpha
         let dark = colorScheme == .dark
         let trayColor = dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.055)
         let activeFill = dark

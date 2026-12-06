@@ -24,12 +24,10 @@ final class ScrollBoostCenter: NSObject {
     /// 存在的意义只是让 Core Animation 手上有一个「每 8.33ms 必须回调一次」的需求。
     private var link: CADisplayLink?
 
-    /// 「等滚动停下来」的轮询是否已经在跑。
-    ///
-    /// ⚠️ 必须拦：`panChanged` 在 `.changed` 里每帧都会调 `beginIfNeeded()`，
-    /// 不拦一下就会在手指移动的每一帧都新起一条 `asyncAfter` 链，
-    /// 慢滑一秒能堆出上百条同时在跑，白白烧 CPU。
+    /// 滚动结束判定计时，避免反复分配新回调。
     private var polling = false
+    /// 防抖窗口扫描任务，仅在页面或 Form 新挂入窗口时触发一次。
+    private var pendingScanWork: DispatchWorkItem?
 
     /// 幂等登记一个滚动视图。
     func adopt(_ scroll: UIScrollView) {
@@ -39,6 +37,28 @@ final class ScrollBoostCenter: NSObject {
         // （滚动、回弹、键盘避让、`scrollTo` 定位全靠它），抢过来整片界面都会坏。
         // `addTarget` 是纯追加，不动识别逻辑、也不吞事件。
         scroll.panGestureRecognizer.addTarget(self, action: #selector(panChanged(_:)))
+    }
+
+    /// 延迟防抖扫描窗口内未登记的 `UIScrollView`（合并同帧内多次挂载，不再使用常驻定时器）。
+    func scheduleScan(in window: UIWindow?) {
+        guard let window else { return }
+        pendingScanWork?.cancel()
+        let work = DispatchWorkItem { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.walk(window)
+        }
+        pendingScanWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    private func walk(_ view: UIView, depth: Int = 0) {
+        guard depth < 64 else { return }
+        if let scroll = view as? UIScrollView {
+            adopt(scroll)
+        }
+        for sub in view.subviews {
+            walk(sub, depth: depth + 1)
+        }
     }
 
     @objc private func panChanged(_ recognizer: UIPanGestureRecognizer) {
@@ -101,12 +121,8 @@ final class ScrollBoostCenter: NSObject {
     }
 }
 
-/// 挂在根视图的 `.background` 上：定时扫描窗口，把滚动视图登记给 `ScrollBoostCenter`。
-///
-/// 为什么用扫描而不是逐页挂：SwiftUI 没有「滚动开始」的通知，而项目里
-/// `ScrollView` / `Form` / `List` 一共 24 处（4 个根页 + 一堆二级页），
-/// 逐个挂必然漏，漏一个用户就会觉得「有的页面还是 80」。
-/// 扫窗口视图树一次覆盖全部，以后新增页面也不用改任何东西。
+/// 挂在根视图的 `.background` 上：仅在入窗/回前台时按防抖扫描一次窗口（不再 0.6s 死循环扫视图树），
+/// 普通 ScrollView 均已在 `ScrollBounceTuning.apply()` 中直接完成零遍历登记。
 struct FrameRateBoostProbe: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = ProbeView(frame: .zero)
@@ -118,52 +134,46 @@ struct FrameRateBoostProbe: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
+/// 挂在 `themedFormBackground()` 上，供 Form / List 二级页入窗时登记内部滚动视图。
+struct FormScrollBoostRegistrar: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = FormScanView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+private final class FormScanView: UIView {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let window else { return }
+        ScrollBoostCenter.shared.scheduleScan(in: window)
+    }
+}
+
 private final class ProbeView: UIView {
-    private var timer: Timer?
     private var observingLifecycle = false
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        stopTimer()
         if window == nil {
             stopLifecycleObservers()
             return
         }
         startLifecycleObservers()
-        if let window { walk(window) }
-        startTimerIfNeeded()
+        ScrollBoostCenter.shared.scheduleScan(in: window)
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
 
-    private func startTimerIfNeeded() {
-        guard timer == nil, window != nil else { return }
-        // 0.6 秒 + `.default` 模式：只在空闲期扫描新挂载的滚动视图，
-        // 滚动手势追踪期间不触发递归遍历，避免抢占滚动帧预算。
-        let timer = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in
-            guard let self, let window = self.window else { return }
-            self.walk(window)
-        }
-        RunLoop.main.add(timer, forMode: .default)
-        self.timer = timer
-    }
-
-    private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
-    }
-
     private func startLifecycleObservers() {
         guard !observingLifecycle else { return }
         observingLifecycle = true
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleDidEnterBackground),
-            name: UIApplication.didEnterBackgroundNotification,
-            object: nil
-        )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleWillEnterForeground),
@@ -178,24 +188,7 @@ private final class ProbeView: UIView {
         NotificationCenter.default.removeObserver(self)
     }
 
-    @objc private func handleDidEnterBackground() {
-        stopTimer()
-    }
-
     @objc private func handleWillEnterForeground() {
-        guard let window else { return }
-        walk(window)
-        startTimerIfNeeded()
-    }
-
-    /// 递归登记视图树里的 UIScrollView。
-    private func walk(_ view: UIView, depth: Int = 0) {
-        guard depth < 64 else { return }
-        if let scroll = view as? UIScrollView {
-            ScrollBoostCenter.shared.adopt(scroll)
-        }
-        for sub in view.subviews {
-            walk(sub, depth: depth + 1)
-        }
+        ScrollBoostCenter.shared.scheduleScan(in: window)
     }
 }

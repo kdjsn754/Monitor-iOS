@@ -54,8 +54,12 @@ struct LanSettingsView: View {
             LanDhcpEditSheet()
                 .presentationBackground(Color.clear)
         }
+        .onAppear {
+            model.pushSecondarySuspend()
+        }
         .onDisappear {
             copyResetTask?.cancel()
+            model.popSecondarySuspend()
         }
     }
 
@@ -258,8 +262,6 @@ private struct PortSlotTile: View {
     let wanCable: Bool
 
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
 
     private var isWAN: Bool { port.role == "WAN" }
     private var dark: Bool { colorScheme == .dark }
@@ -290,7 +292,7 @@ private struct PortSlotTile: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
-        let alpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
+        let alpha = BackgroundImageStore.shared.surfaceFillAlpha
 
         return VStack(spacing: 10) {
             HStack(spacing: 6) {

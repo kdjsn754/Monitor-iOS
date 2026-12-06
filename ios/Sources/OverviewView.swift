@@ -118,15 +118,15 @@ struct OverviewView: View {
     private func moduleView(_ module: OverviewModule) -> some View {
         switch module {
         case .speed:
-            moduleCard(module) { speedContent }
+            moduleCard(module) { OverviewSpeedSection() }
         case .hardware:
-            moduleCard(module) { hardwareContent }
+            moduleCard(module) { OverviewHardwareSection(onOpenFan: { showFanControl = true }) }
         case .flash:
             moduleCard(module) { flashContent }
         case .devices:
             moduleCard(module) { devicesContent }
         case .system:
-            moduleCard(module) { systemContent }
+            moduleCard(module) { OverviewSystemSection() }
         }
     }
 
@@ -141,63 +141,6 @@ struct OverviewView: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         CardPanel(module.title, icon: module.icon) { content() }
-    }
-
-    private var speedContent: some View {
-        VStack(spacing: 10) {
-            HStack {
-                speedValue("下载", value: formatSpeed(model.stats.download),
-                           color: .blue, icon: "arrow.down.circle.fill",
-                           loading: !model.statsLoaded)
-                CardVerticalRule()
-                    .frame(height: 34)
-                speedValue("上传", value: formatSpeed(model.stats.upload),
-                           color: .purple, icon: "arrow.up.circle.fill",
-                           loading: !model.statsLoaded)
-            }
-            SpeedSparkline(points: model.history)
-            LoadedSwap(loaded: model.statsLoaded) {
-                HStack {
-                    Text("本次会话 ↓ \(formatBytes(model.stats.sessionDownload))")
-                    Spacer()
-                    Text("↑ \(formatBytes(model.stats.sessionUpload))")
-                }
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-            } placeholder: {
-                HStack {
-                    SkeletonBar(width: 96, height: 10)
-                    Spacer()
-                    SkeletonBar(width: 64, height: 10)
-                }
-                .frame(height: 14, alignment: .leading)
-            }
-        }
-    }
-
-    /// 一格速率。`loading` 时数值位置画一根同高的占位条——
-    /// 首帧不写「0 B/s」：那是假的，数据一到会整个跳一下。
-    private func speedValue(_ label: String, value: String,
-                            color: Color, icon: String,
-                            loading: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(label, systemImage: icon)
-                .font(UI.tileTitle())
-                .foregroundStyle(color)
-            LoadedSwap(loaded: !loading) {
-                Text(value)
-                    .font(.system(size: UI.heroSize, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(color)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-            } placeholder: {
-                SkeletonBar(width: 88, height: 20, radius: 7)
-                    // 22pt 半粗数字的行高约 27，占位条撑住这一格，卡片不会先矮后高。
-                    .frame(height: 27, alignment: .leading)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var flashContent: some View {
@@ -343,197 +286,6 @@ struct OverviewView: View {
         if used >= 0.97 { return .red }
         if used >= 0.90 { return .orange }
         return .blue
-    }
-
-    /// 硬件状态的「两块」：上一排是 CPU 和内存的圆环，
-    /// 下一排是温度和风扇的读数格——CPU / 内存本来就是同一块板子上的硬件，
-    /// 分成两张卡反而要多一次标题和一圈留白。
-    /// 圆环放上面：它是这组里读数最重的两块，第一眼先看到占用率；
-    /// 温度和风扇更像「环境量」，压在一排小格子里刚好。
-    private var hardwareContent: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                HardwareGauge(
-                    title: "CPU",
-                    icon: "cpu",
-                    // 以前是橙色，和「温度 · 温热」那一档（55~70°C）撞色：
-                    // 同一张卡里两块橙，看着像同一个指标。CPU 用主色蓝，
-                    // 温度那三档（青/橙/红）就只剩温度自己在用。
-                    accent: .blue,
-                    percent: model.stats.cpu,
-                    note: model.routerInfo.cpuCores > 0
-                        ? "\(model.routerInfo.cpuCores) 核" : "-- 核",
-                    detail: String(
-                        format: "负载 %.2f / %.2f / %.2f",
-                        model.stats.load,
-                        model.stats.load5,
-                        model.stats.load15
-                    ),
-                    loading: !model.statsLoaded,
-                    noteLoading: !model.statsLoaded || !model.infoLoaded
-                )
-                HardwareGauge(
-                    title: "内存",
-                    icon: "memorychip",
-                    accent: .indigo,
-                    percent: model.memoryFraction * 100,
-                    note: "可用 \(formatBytes(Double(max(0, model.stats.memoryTotal - model.stats.memoryUsed))))",
-                    detail: "\(formatBytes(Double(model.stats.memoryUsed))) / \(formatBytes(Double(model.stats.memoryTotal)))",
-                    loading: !model.statsLoaded
-                )
-            }
-
-            HStack(spacing: 12) {
-                hardwareTile(
-                    icon: temperatureIcon,
-                    title: "温度",
-                    value: model.stats.temperature.map { String(format: "%.1f", $0) } ?? "无传感器",
-                    unit: model.stats.temperature == nil ? nil : "°C",
-                    color: temperatureTone,
-                    badge: temperatureBadge,
-                    loading: !model.sensorsLoaded
-                )
-                // 风扇这张可以点开控制面板（gl-fanctrl）。图标静态，不再跟着转速旋转：
-                // 一块指甲盖大的图标每秒转半圈，除了抢滚动帧、让眼睛一直瞟到它，
-                // 并没有多给出任何信息——转速本来就已经写在旁边了。
-                Button {
-                    showFanControl = true
-                } label: {
-                    hardwareTile(
-                        icon: "fanblades",
-                        title: "风扇",
-                        value: model.stats.fanRPM.map { String(format: "%.0f", $0) } ?? "无传感器",
-                        unit: model.stats.fanRPM == nil ? nil : "RPM",
-                        color: fanTone,
-                        badge: fanBadge,
-                        showsChevron: true,
-                        loading: !model.sensorsLoaded
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("风扇 \(model.stats.fanRPM.map { String(format: "%.0f 转", $0) } ?? "无传感器")，点按调整")
-            }
-        }
-    }
-
-    // 温度计图标跟着读数走（低/中/高三档），风扇只换颜色：一眼能看出「凉/热」「静止/高速」，
-    // 不用先读数字。
-
-    private var temperatureIcon: String {
-        guard let t = model.stats.temperature else { return "thermometer.medium" }
-        if t >= 70 { return "thermometer.high" }
-        if t <= 40 { return "thermometer.low" }
-        return "thermometer.medium"
-    }
-
-    private var temperatureTone: Color {
-        guard let t = model.stats.temperature else { return Color(.systemGray) }
-        if t >= 70 { return .red }
-        if t >= 55 { return .orange }
-        return .teal
-    }
-
-    private var temperatureBadge: String? {
-        guard let t = model.stats.temperature else { return nil }
-        if t >= 70 { return "偏高" }
-        if t >= 55 { return "温热" }
-        return nil
-    }
-
-    // 档位只看 PWM 占比（`cooling_device` 的 cur_state / max_state），不再看 rpm。
-    //
-    // 以前写死 1200 / 2400 rpm 两档，各机型对不上：满转 2000 转的机器永远进不了
-    // 「高速」，满转 5000 转的机器刚到一半就已经「高速」了。占比是跟机型无关的。
-    // 三个阈值走 33% / 66%，和风扇页那份 `pwmPercent` 是同一份数据。
-    private var fanTone: Color {
-        guard let pwm = model.stats.fanPWM, pwm > 0 else { return Color(.systemGray) }
-        if pwm >= 66 { return .orange }
-        if pwm >= 33 { return .blue }
-        return .mint
-    }
-
-    private var fanBadge: String? {
-        // 读不到 cooling_device 就干脆不显示档位——宁可少一格信息，
-        // 也不要拿 rpm 猜一个会骗人的「中速」。
-        guard let pwm = model.stats.fanPWM else { return nil }
-        if pwm <= 0 { return "静止" }
-        if pwm >= 66 { return "高速" }
-        if pwm >= 33 { return "中速" }
-        return "低速"
-    }
-
-    /// 数值与单位**必须分开两段字号**（v3.3.6）。
-    ///
-    /// 以前是「数字 + 空格 + RPM」塞进同一个 `Text`，再挂 `minimumScaleFactor(0.75)`：
-    /// 三位数的 `952 RPM` 放得下、原样画，四位数的 `1180 RPM` 差几 pt 就被整体缩到 0.75，
-    /// 于是用户看到「三位数和四位数字体不一样」（2026-11-23）。数字是主角，不该为了
-    /// 让单位挤进来而缩；单位本来就可以小一号。
-    /// 现在数字 15pt 恒不缩放、单位 11pt 灰字，两种位数完全同字号；两格再拉成等宽，
-    /// 数值区宽度固定，以后不管几位都不会再变。
-    private func hardwareTile(icon: String, title: String, value: String,
-                              unit: String? = nil,
-                              color: Color, badge: String? = nil,
-                              showsChevron: Bool = false,
-                              loading: Bool = false) -> some View {
-        let tileColor = loading ? Color.secondary : color
-        return HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(loading ? Color.primary.opacity(0.07) : color.opacity(0.18))
-                    .frame(width: 36, height: 36)
-
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(tileColor)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(title)
-                        .font(UI.tileTitle())
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    if !loading, let badge {
-                        Text(badge)
-                            .font(UI.badge())
-                            .foregroundStyle(color)
-                    }
-                }
-                // 首帧不写「无传感器」：那会被读成「这台机器没有这个传感器」，
-                // 而真实情况只是「还没问到」。占位条读到之后才平滑换入结论。
-                LoadedSwap(loaded: !loading) {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(value)
-                            .font(.system(size: 15, weight: .semibold))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                        if let unit {
-                            Text(unit)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                } placeholder: {
-                    SkeletonBar(width: 54, height: 13)
-                        .frame(height: 18, alignment: .leading)
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(10)
-        // 两格拉成等宽（v3.3.6）：宽度由容器均分，不再随「952 / 1180」的位数伸缩，
-        // 这也是字体不再被压缩的前提之一。
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .faintTile(radius: 12)
     }
 
     // MARK: - 连接设备（v2.9.0 重设计）
@@ -722,8 +474,233 @@ struct OverviewView: View {
         .padding(.vertical, 9)
         .contentShape(Rectangle())
     }
+}
 
-    private var systemContent: some View {
+// MARK: - 独立高频子视图（将 2 秒轮询变化隔离在卡片内部，避免整个 OverviewView 根树重算）
+
+private struct OverviewSpeedSection: View {
+    @Environment(AppModel.self) private var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                speedValue("下载", value: formatSpeed(model.stats.download),
+                           color: .blue, icon: "arrow.down.circle.fill",
+                           loading: !model.statsLoaded)
+                CardVerticalRule()
+                    .frame(height: 34)
+                speedValue("上传", value: formatSpeed(model.stats.upload),
+                           color: .purple, icon: "arrow.up.circle.fill",
+                           loading: !model.statsLoaded)
+            }
+            SpeedSparkline(points: model.history)
+            LoadedSwap(loaded: model.statsLoaded) {
+                HStack {
+                    Text("本次会话 ↓ \(formatBytes(model.stats.sessionDownload))")
+                    Spacer()
+                    Text("↑ \(formatBytes(model.stats.sessionUpload))")
+                }
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            } placeholder: {
+                HStack {
+                    SkeletonBar(width: 96, height: 10)
+                    Spacer()
+                    SkeletonBar(width: 64, height: 10)
+                }
+                .frame(height: 14, alignment: .leading)
+            }
+        }
+    }
+
+    private func speedValue(_ label: String, value: String,
+                            color: Color, icon: String,
+                            loading: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(label, systemImage: icon)
+                .font(UI.tileTitle())
+                .foregroundStyle(color)
+            LoadedSwap(loaded: !loading) {
+                Text(value)
+                    .font(.system(size: UI.heroSize, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+            } placeholder: {
+                SkeletonBar(width: 88, height: 20, radius: 7)
+                    .frame(height: 27, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct OverviewHardwareSection: View {
+    @Environment(AppModel.self) private var model: AppModel
+    let onOpenFan: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                HardwareGauge(
+                    title: "CPU",
+                    icon: "cpu",
+                    accent: .blue,
+                    percent: model.stats.cpu,
+                    note: model.routerInfo.cpuCores > 0
+                        ? "\(model.routerInfo.cpuCores) 核" : "-- 核",
+                    detail: String(
+                        format: "负载 %.2f / %.2f / %.2f",
+                        model.stats.load,
+                        model.stats.load5,
+                        model.stats.load15
+                    ),
+                    loading: !model.statsLoaded,
+                    noteLoading: !model.statsLoaded || !model.infoLoaded
+                )
+                HardwareGauge(
+                    title: "内存",
+                    icon: "memorychip",
+                    accent: .indigo,
+                    percent: model.memoryFraction * 100,
+                    note: "可用 \(formatBytes(Double(max(0, model.stats.memoryTotal - model.stats.memoryUsed))))",
+                    detail: "\(formatBytes(Double(model.stats.memoryUsed))) / \(formatBytes(Double(model.stats.memoryTotal)))",
+                    loading: !model.statsLoaded
+                )
+            }
+
+            HStack(spacing: 12) {
+                hardwareTile(
+                    icon: temperatureIcon,
+                    title: "温度",
+                    value: model.stats.temperature.map { String(format: "%.1f", $0) } ?? "无传感器",
+                    unit: model.stats.temperature == nil ? nil : "°C",
+                    color: temperatureTone,
+                    badge: temperatureBadge,
+                    loading: !model.sensorsLoaded
+                )
+                Button(action: onOpenFan) {
+                    hardwareTile(
+                        icon: "fanblades",
+                        title: "风扇",
+                        value: model.stats.fanRPM.map { String(format: "%.0f", $0) } ?? "无传感器",
+                        unit: model.stats.fanRPM == nil ? nil : "RPM",
+                        color: fanTone,
+                        badge: fanBadge,
+                        showsChevron: true,
+                        loading: !model.sensorsLoaded
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("风扇 \(model.stats.fanRPM.map { String(format: "%.0f 转", $0) } ?? "无传感器")，点按调整")
+            }
+        }
+    }
+
+    private var temperatureIcon: String {
+        guard let t = model.stats.temperature else { return "thermometer.medium" }
+        if t >= 70 { return "thermometer.high" }
+        if t <= 40 { return "thermometer.low" }
+        return "thermometer.medium"
+    }
+
+    private var temperatureTone: Color {
+        guard let t = model.stats.temperature else { return Color(.systemGray) }
+        if t >= 70 { return .red }
+        if t >= 55 { return .orange }
+        return .teal
+    }
+
+    private var temperatureBadge: String? {
+        guard let t = model.stats.temperature else { return nil }
+        if t >= 70 { return "偏高" }
+        if t >= 55 { return "温热" }
+        return nil
+    }
+
+    private var fanTone: Color {
+        guard let pwm = model.stats.fanPWM, pwm > 0 else { return Color(.systemGray) }
+        if pwm >= 66 { return .orange }
+        if pwm >= 33 { return .blue }
+        return .mint
+    }
+
+    private var fanBadge: String? {
+        guard let pwm = model.stats.fanPWM else { return nil }
+        if pwm <= 0 { return "静止" }
+        if pwm >= 66 { return "高速" }
+        if pwm >= 33 { return "中速" }
+        return "低速"
+    }
+
+    private func hardwareTile(icon: String, title: String, value: String,
+                              unit: String? = nil,
+                              color: Color, badge: String? = nil,
+                              showsChevron: Bool = false,
+                              loading: Bool = false) -> some View {
+        let tileColor = loading ? Color.secondary : color
+        return HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(loading ? Color.primary.opacity(0.07) : color.opacity(0.18))
+                    .frame(width: 36, height: 36)
+
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(tileColor)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(title)
+                        .font(UI.tileTitle())
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    if !loading, let badge {
+                        Text(badge)
+                            .font(UI.badge())
+                            .foregroundStyle(color)
+                    }
+                }
+                LoadedSwap(loaded: !loading) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(value)
+                            .font(.system(size: 15, weight: .semibold))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                        if let unit {
+                            Text(unit)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                } placeholder: {
+                    SkeletonBar(width: 54, height: 13)
+                        .frame(height: 18, alignment: .leading)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .faintTile(radius: 12)
+    }
+}
+
+private struct OverviewSystemSection: View {
+    @Environment(AppModel.self) private var model: AppModel
+
+    var body: some View {
         let rows: [(String, String)] = [
             ("主机名", model.routerInfo.hostname.isEmpty ? "--" : model.routerInfo.hostname),
             ("型号", model.routerInfo.model.isEmpty ? "--" : model.routerInfo.model),
@@ -733,7 +710,6 @@ struct OverviewView: View {
             ("运行时间", formatUptime(model.stats.uptime)),
             ("负载", String(format: "%.2f", model.stats.load))
         ]
-        // 整张系统信息卡一次平滑淡入，避免前 5 行后 2 行分批闪烁。
         let ready = model.infoLoaded && model.statsLoaded
 
         return LoadedSwap(loaded: ready) {

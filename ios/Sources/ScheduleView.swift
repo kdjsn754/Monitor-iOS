@@ -59,6 +59,9 @@ struct ScheduleView: View {
         .task {
             if !model.schedule.loaded {
                 model.schedule.loadError = nil
+                // 让出 push 动画首帧再发起首次读取，确保页面进入流畅。
+                try? await Task.sleep(for: .milliseconds(260))
+                if Task.isCancelled { return }
             }
             await model.refreshSchedule()
         }
@@ -1256,11 +1259,11 @@ private struct ScheduleModeBar: View {
     @Binding var selection: TimerWifiMode
 
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
 
     var body: some View {
-        let fillAlpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
+        let store = BackgroundImageStore.shared
+        let bgOn = store.isOn
+        let fillAlpha = store.surfaceFillAlpha
         let dark = colorScheme == .dark
         let activeFill = dark ? WifiPalette.accent.opacity(0.22) : Color.white.opacity(max(0.16, fillAlpha))
         let activeBorder = dark ? WifiPalette.ink.opacity(0.28) : WifiPalette.accent.opacity(0.16)

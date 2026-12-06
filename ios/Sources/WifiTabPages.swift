@@ -114,12 +114,10 @@ struct WifiVizSurface: ViewModifier {
     var radius: CGFloat = 13
 
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(BackgroundImageStore.onKey) private var onFlag = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var opacityFlag = 0.6
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let alpha = SurfaceAlpha.fill(on: onFlag, value: opacityFlag)
+        let alpha = BackgroundImageStore.shared.surfaceFillAlpha
         let dark = colorScheme == .dark
         return content
             .background {

@@ -172,6 +172,12 @@ struct WifiSettingsView: View {
                 }
             }
         }
+        .onAppear {
+            model.pushSecondarySuspend()
+        }
+        .onDisappear {
+            model.popSecondarySuspend()
+        }
         // MLO 那段消失时（换机器 / 重新采集）别把页面停在空页上。
         .onChange(of: info.mloSupported) { _, supported in
             if !supported && tab == .mlo { tab = .main }
@@ -274,12 +280,12 @@ private struct WifiModeBar: View {
     @Binding var selection: WifiNetTab
 
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
     @Namespace private var indicator
 
     var body: some View {
-        let fillAlpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
+        let store = BackgroundImageStore.shared
+        let bgOn = store.isOn
+        let fillAlpha = store.surfaceFillAlpha
         let dark = colorScheme == .dark
         let trayColor = dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.055)
         let activeFill = dark

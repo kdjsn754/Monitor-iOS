@@ -39,6 +39,8 @@ struct FanControlView: View {
     /// 先跳到新位置、再弹回去、等回读到了又跳一次——用户看到的是「点了没用」。
     /// 用本地值顶住，写完再交还给真实值（失败时也自然弹回，正好是真实状态）。
     @State private var pendingEnabled: Bool?
+    /// 官方温控的目标温度阈值草稿（°C）。
+    @State private var officialTempDraft: Double = 75
 
     var body: some View {
         ScrollView {
@@ -46,18 +48,38 @@ struct FanControlView: View {
                 if !model.fan.loaded {
                     loadingCard
                 } else if !model.fan.installed {
-                    installCard
+                    if model.fan.officialSupported {
+                        // 路由器未安装 gl-fanctrl 插件时仅展示官方温控调节界面。
+                        statusCard
+                        officialControlCard
+                        officialApplySection
+                    } else {
+                        installCard
+                    }
                 } else {
                     statusCard
                     controlCard
-                    // 卡片跟着**草稿**走，不跟路由器上的实际模式走：
-                    // 选了「手动」就该立刻看到滑块，不能等应用完才切过去。
-                    if draftMode == .auto {
-                        curveCard
+                    if model.fan.enabled {
+                        // 卡片跟着**草稿**走，不跟路由器上的实际模式走：
+                        // 选了「手动」就该立刻看到滑块，不能等应用完才切过去。
+                        if draftMode == .auto {
+                            curveCard
+                        } else {
+                            manualCard
+                        }
+                        applySection
+                    } else if model.fan.officialSupported {
+                        // 已安装插件但关闭了插件接管时，直接调节交回后的官方温控阈值。
+                        officialControlCard
+                        officialApplySection
                     } else {
-                        manualCard
+                        if draftMode == .auto {
+                            curveCard
+                        } else {
+                            manualCard
+                        }
+                        applySection
                     }
-                    applySection
                 }
             }
             .padding(.horizontal, UI.pagePadding)
@@ -85,7 +107,19 @@ struct FanControlView: View {
                 .accessibilityLabel("刷新风扇状态")
             }
         }
+        .onAppear {
+            model.pushSecondarySuspend()
+            seed()
+        }
+        .onDisappear {
+            model.popSecondarySuspend()
+        }
         .task {
+            if !model.fan.loaded {
+                // 等待 push 动画首帧完成再发起首次 SSH 读取，避免转场掉帧。
+                try? await Task.sleep(for: .milliseconds(260))
+                if Task.isCancelled { return }
+            }
             await model.refreshFan()
             seed()
             // 页面开着就每 2 秒刷一次**运行态**（温度 / 转速 / PWM / 守护进程）。
@@ -104,6 +138,9 @@ struct FanControlView: View {
         .onChange(of: model.fan.mode) { _, new in
             draftMode = new
             manualValue = Double(model.fan.manualPercent)
+        }
+        .onChange(of: model.fan.officialTemperature) { _, new in
+            officialTempDraft = Double(new)
         }
         // 确认框仍然自绘：系统的 `confirmationDialog` 在这套页面里会被锚到
         // 屏幕半空（看着像贴歪的气泡），和「连接设备」面板统一走这套浮层。
@@ -182,10 +219,17 @@ struct FanControlView: View {
     /// v2.3.0 起它同时表达「守护进程在不在跑」——接管打开但守护进程没起来，
     /// 转成橙色。原来这件事是控制卡里单独一枚胶囊，同一件事说了两遍。
     private var controlPill: some View {
-        let enabled = model.fan.enabled
-        let running = model.fan.pluginRunning
-        let tone: Color = enabled ? (running ? .blue : .orange) : Color(.systemGray)
-        let title: String = enabled ? (running ? "插件接管" : "守护进程未运行") : "官方温控"
+        let usingPlugin = model.fan.installed && model.fan.enabled
+        let running = usingPlugin ? model.fan.pluginRunning : model.fan.officialRunning
+        let tone: Color = usingPlugin
+            ? (running ? .blue : .orange)
+            : (model.fan.officialSupported && running ? .blue : Color(.systemGray))
+        let title: String = usingPlugin
+            ? (running ? "插件接管" : "守护进程未运行")
+            : "官方温控"
+        let textTone: Color = usingPlugin
+            ? tone
+            : (model.fan.officialSupported && running ? Color.blue : Color.secondary)
 
         return HStack(spacing: 4) {
             Circle()
@@ -193,7 +237,7 @@ struct FanControlView: View {
                 .frame(width: 5, height: 5)
             Text(title)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(enabled ? tone : Color.secondary)
+                .foregroundStyle(textTone)
                 .lineLimit(1)
         }
         .padding(.horizontal, 9)
@@ -232,26 +276,164 @@ struct FanControlView: View {
                 }
                 .padding(.vertical, 2)
 
-                CardRule().padding(.vertical, 10)
+                if model.fan.enabled || !model.fan.officialSupported {
+                    CardRule().padding(.vertical, 10)
 
-                // 分段只改**草稿**，按「应用到路由器」才真正下发（v1.28.28）。
-                HStack(spacing: 8) {
-                    Text("风扇模式")
-                        .font(.subheadline)
-                    Spacer(minLength: 0)
-                    Picker("风扇模式", selection: $draftMode) {
-                        ForEach(FanControlState.Mode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                    // 分段只改**草稿**，按「应用到路由器」才真正下发（v1.28.28）。
+                    HStack(spacing: 8) {
+                        Text("风扇模式")
+                            .font(.subheadline)
+                        Spacer(minLength: 0)
+                        Picker("风扇模式", selection: $draftMode) {
+                            ForEach(FanControlState.Mode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .frame(width: 156)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 156)
+                    .padding(.vertical, 2)
+                    .disabled(model.fanBusy || !model.fan.enabled)
+                    .opacity(model.fan.enabled ? 1 : 0.45)
                 }
-                .padding(.vertical, 2)
-                .disabled(model.fanBusy || !model.fan.enabled)
-                .opacity(model.fan.enabled ? 1 : 0.45)
             }
         }
+    }
+
+    // MARK: - 官方温控调节
+
+    private var officialMinTemp: Int {
+        min(max(model.fan.officialMinTemperature, 40), 85)
+    }
+
+    private var officialDraftInt: Int {
+        min(max(Int(officialTempDraft.rounded()), officialMinTemp), 90)
+    }
+
+    private var officialMarks: [Int] {
+        let low = officialMinTemp
+        let high = 90
+        if low == 70 { return [70, 75, 80, 85, 90] }
+        let span = max(4, high - low)
+        return (0..<5).map { idx in
+            low + Int((Double(span) * Double(idx) / 4.0).rounded())
+        }
+    }
+
+    private var officialControlCard: some View {
+        let currentDraft = officialDraftInt
+        let warnLimit = model.fan.officialWarnTemperature
+        let lowBound = officialMinTemp
+        let warnNotice = currentDraft <= warnLimit
+
+        return SectionCard("官方温控", icon: "thermometer.medium") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("\(currentDraft)")
+                        .font(.system(size: 40, weight: .bold))
+                        .monospacedDigit()
+                    Text("°C")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    Spacer(minLength: 6)
+
+                    if warnNotice {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 5, height: 5)
+                            Text("风扇可能持续运行")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(Color.orange)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color(.secondarySystemFill), in: Capsule())
+                    } else {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.blue)
+                                .frame(width: 5, height: 5)
+                            Text("当前生效 \(model.fan.officialTemperature)°C")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(Color.blue)
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color(.secondarySystemFill), in: Capsule())
+                    }
+                }
+
+                VStack(spacing: 4) {
+                    Slider(
+                        value: Binding(
+                            get: { Double(officialDraftInt) },
+                            set: { officialTempDraft = $0 }
+                        ),
+                        in: Double(lowBound)...90,
+                        step: 1
+                    )
+                    .tint(.blue)
+                    .disabled(model.fanBusy)
+
+                    HStack {
+                        ForEach(Array(officialMarks.enumerated()), id: \.offset) { idx, mark in
+                            if idx > 0 { Spacer(minLength: 0) }
+                            Text("\(mark)°")
+                                .font(.system(size: 10))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                CardRule()
+
+                Stepper(
+                    value: Binding(
+                        get: { officialDraftInt },
+                        set: { officialTempDraft = Double($0) }
+                    ),
+                    in: lowBound...90
+                ) {
+                    HStack(spacing: 8) {
+                        Text("启动温度阈值")
+                            .font(.subheadline)
+                        Spacer(minLength: 4)
+                        Text("\(currentDraft) °C")
+                            .font(.system(size: 15, weight: .semibold))
+                            .monospacedDigit()
+                            .frame(minWidth: 58, alignment: .trailing)
+                    }
+                }
+                .tint(.blue)
+                .disabled(model.fanBusy)
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private var canApplyOfficial: Bool {
+        !model.fanBusy && officialDraftInt != model.fan.officialTemperature
+    }
+
+    private var officialApplySection: some View {
+        VStack(spacing: 10) {
+            Button {
+                let target = officialDraftInt
+                Task { await model.applyOfficialFanTemperature(target) }
+            } label: {
+                Text(model.fanBusy ? "正在应用…" : "应用到路由器")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(GlassProminentButtonStyle(dimmed: !canApplyOfficial))
+            .disabled(!canApplyOfficial)
+        }
+        .padding(.top, 2)
     }
 
     // MARK: - 自动曲线
@@ -510,6 +692,7 @@ struct FanControlView: View {
         draft = FanDraft(model.fan)
         draftMode = model.fan.mode
         manualValue = Double(model.fan.manualPercent)
+        officialTempDraft = Double(model.fan.officialTemperature)
     }
 }
 

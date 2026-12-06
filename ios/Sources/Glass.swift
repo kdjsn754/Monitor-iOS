@@ -28,20 +28,16 @@ enum SurfaceAlpha {
     }
 }
 
-/// 跟着滑块实时变透的任意形状填充。
-/// `@AppStorage` 不能省：`setOpacity` 每帧写 UserDefaults，只在这里读一次
-/// UserDefaults 的话，拖动过程中底色不会跟着动。
+/// 跟着滑块实时变透的任意形状填充（统一读 `BackgroundImageStore.shared.surfaceFillAlpha`，避免几十个视图各自监听 UserDefaults）。
 struct AdaptiveFill<S: Shape>: View {
     let shape: S
     let color: Color
     /// 盖在内容上的一次性浮层（连接弹窗等）走 true：必须完全不透光。
     var forceOpaque = false
 
-    @AppStorage(BackgroundImageStore.onKey) private var onFlag = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var opacityFlag = 0.6
-
     var body: some View {
-        shape.fill(color.opacity(forceOpaque ? 1 : SurfaceAlpha.fill(on: onFlag, value: opacityFlag)))
+        let alpha = forceOpaque ? 1.0 : BackgroundImageStore.shared.surfaceFillAlpha
+        return shape.fill(color.opacity(alpha))
     }
 }
 
@@ -54,16 +50,9 @@ struct AdaptiveBorder<S: InsettableShape>: View {
     var strength: Double = 1
     var forceOpaque = false
 
-    @AppStorage(BackgroundImageStore.onKey) private var onFlag = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var opacityFlag = 0.6
-
     var body: some View {
-        shape.strokeBorder(
-            color.opacity(strength * (forceOpaque
-                                      ? 1
-                                      : SurfaceAlpha.outline(on: onFlag, value: opacityFlag))),
-            lineWidth: width
-        )
+        let alpha = forceOpaque ? 1.0 : BackgroundImageStore.shared.surfaceOutlineAlpha
+        return shape.strokeBorder(color.opacity(strength * alpha), lineWidth: width)
     }
 }
 
@@ -72,14 +61,13 @@ struct AdaptiveBorder<S: InsettableShape>: View {
 /// 二级页会变成「背景是壁纸、卡片还是一整块白」。
 struct AdaptiveRowBackground: View {
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(BackgroundImageStore.onKey) private var onFlag = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var opacityFlag = 0.6
 
     var body: some View {
-        (colorScheme == .dark
-         ? Color(.secondarySystemGroupedBackground)
-         : Color(.systemBackground))
-            .opacity(SurfaceAlpha.fill(on: onFlag, value: opacityFlag))
+        let alpha = BackgroundImageStore.shared.surfaceFillAlpha
+        return (colorScheme == .dark
+                ? Color(.secondarySystemGroupedBackground)
+                : Color(.systemBackground))
+            .opacity(alpha)
     }
 }
 
@@ -105,7 +93,10 @@ extension View {
             .listRowBackground(AdaptiveRowBackground())
             .toolbarBackground(.hidden, for: .navigationBar)
             .scrollEdgeEffectStyle(.soft, for: .top)
-            .background { AppBackground() }
+            .background {
+                AppBackground()
+                FormScrollBoostRegistrar()
+            }
     }
 
     /// Form / List 的**单行**行底。
@@ -132,60 +123,47 @@ extension View {
     }
 }
 
+/// 直接走 UIImageView 铺满壁纸，省去 GeometryReader、SwiftUI 图片缩放和过渡动画，消除 push/pop 转场掉帧。
+private struct WallpaperLayerView: UIViewRepresentable {
+    let image: UIImage
+
+    func makeUIView(context: Context) -> UIImageView {
+        let iv = UIImageView(image: image)
+        iv.contentMode = .scaleAspectFill
+        iv.clipsToBounds = true
+        iv.isOpaque = true
+        iv.isUserInteractionEnabled = false
+        iv.backgroundColor = .clear
+        return iv
+    }
+
+    func updateUIView(_ uiView: UIImageView, context: Context) {
+        if uiView.image !== image {
+            uiView.image = image
+        }
+    }
+}
+
 /// Lightweight, flat surface styling. No blur/material layers, so scrolling
 /// stays smooth on older iPhones.
 ///
 /// v2.4.0：底下多垫一层「自定义背景图」（设置页选的，见 `BackgroundImageStore`）。
-/// 渐变始终在：图没选、或者图片还没读上来的时候，它就是兜底，
-/// 界面不会出现「一片透明露出黑底」的中间态。
+/// v3.9.2：直接读取预解码 `displayImage`，有壁纸时不叠加下方渐变以消除 overdraw。
 struct AppBackground: View {
     @Environment(\.colorScheme) private var colorScheme
 
-    /// v2.4.4：刷新信号改走 `@AppStorage`，不再只赌 `@Observable` 的追踪。
-    /// `on` 由 UserDefaults 直接驱动，`version` 专门通知「换了一张新图」；
-    /// 图片本身仍从 `BackgroundImageStore.shared` 的内存对象取，磁盘只管重启恢复。
-    ///
-    /// **v2.4.7：这一层不再读滑块。** 用户：「调整透明度是模块瓦片控件这些的透明度，
-    /// 不是给背景也蒙上」——`customBackgroundOpacity` 从此只管卡片 / 格子 / 行底，
-    /// 壁纸永远是原图（不压蒙版、不降不透明度）。
-    @AppStorage(BackgroundImageStore.onKey) private var onFlag = false
-    @AppStorage(BackgroundImageStore.versionKey) private var version = 0
-    @State private var shownImage: UIImage?
-
-    init() {
-        let enabled = UserDefaults.standard.bool(forKey: BackgroundImageStore.onKey)
-        _shownImage = State(initialValue: enabled ? BackgroundImageStore.shared.image : nil)
-    }
-
     var body: some View {
-        ZStack {
-            gradient
-            if onFlag, let shownImage {
-                // 明确量尺寸，不用 `Color.clear.overlay`——完全透明的底视图拿到多大
-                // 尺寸全看父容器心情，之前「一层都没画出来」也有它的份。
-                GeometryReader { proxy in
-                    Image(uiImage: shownImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .clipped()
-                }
-                .ignoresSafeArea()
-                .transition(.opacity)
+        let store = BackgroundImageStore.shared
+        return Group {
+            if store.isOn, let shownImage = store.displayImage {
+                WallpaperLayerView(image: shownImage)
+            } else {
+                gradient
             }
         }
         .ignoresSafeArea()
         // 背景永远只是背景，整层都不参与命中测试。
         .allowsHitTesting(false)
-        .animation(.easeInOut(duration: 0.25), value: onFlag)
-        // `task(id:)` 管首次挂载与重启恢复，`onChange` 管换图当下这一拍。
-        .task(id: version) { reload() }
-        .onChange(of: version) { _, _ in reload() }
-        .onChange(of: onFlag) { _, _ in reload() }
-    }
-
-    private func reload() {
-        shownImage = onFlag ? BackgroundImageStore.shared.image : nil
     }
 
     private var gradient: some View {

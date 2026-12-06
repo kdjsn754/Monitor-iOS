@@ -13,11 +13,6 @@ struct ProxyView: View {
     @State private var refreshing = false
 
     private var oc: OpenClashInfo { model.openClash }
-    private var metrics: OpenClashMetrics { model.ocMetrics }
-    /// 内核在跑且第一拍指标尚未回来（或插件状态尚未探测完）时，实时状态展示骨架。
-    private var liveLoading: Bool {
-        !model.ocStateLoaded || (oc.installed && oc.running && !model.ocMetricsLoaded)
-    }
     /// 只要确认装着就按运行状态上色；其余情况一律灰色（不能给「没装」和「没读过」配色）。
     private var accent: Color {
         guard oc.installed else { return .gray }
@@ -49,7 +44,7 @@ struct ProxyView: View {
             ScrollView {
                 VStack(spacing: UI.cardSpacing) {
                     heroCard
-                    liveCard
+                    ProxyLiveCard()
                     // 没装插件就不出现这张卡：它只会给一个必然打不开的入口。
                     // 但「还没探测完」不等于「没装」（v2.5.1）：以前这里只认 `oc.installed`，
                     // 冷启动那两秒整张卡是隐藏的，探针一回来凭空插进来，把下面几张卡全推下去
@@ -299,152 +294,7 @@ struct ProxyView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 实时状态（流量 + 内核）
-
-    /// 流量和内核指标以前是上下两张卡（「实时流量」「内核状态」），v1.28.24 合成一张；
-    /// v1.28.25 又把它收了一遍，原因是上一版「速率 → 两块累计格 → 2×2 指标格」是
-    /// **六块同色小底**：底色一样，选不出主次；而累计那行的箭头和上面下载/上传的箭头
-    /// 是同样的符号，等于把方向说了两遍。
-    ///
-    /// 现在：
-    /// · 累计折进速率列——「哪个方向 / 多少速率 / 本次共走多少」竖着读完，箭头只出现一次；
-    /// · 六块小底全去掉，改用一横一竖两条 Divider 分格，卡里只剩颜色、没有色块；
-    /// · 顺序不换：流量在上，它是这页唯一每 2 秒变一次、真正「会动」的数。
-    private var liveCard: some View {
-        SectionCard("实时状态", icon: "waveform.path.ecg") {
-            VStack(spacing: 0) {
-                trafficRow
-                    .padding(.bottom, 13)
-
-                CardRule()
-
-                statsGrid
-                    .padding(.top, 12)
-
-                // v2.3.9：这条提示搬到「控制面板」卡里去了（用户要求）。
-                // 它说的是面板那条路通不通，挂在实时状态卡底看着像「这些数字坏了」，
-                // 而真正该被质疑的是面板入口——现在那里右上角也直接写「未运行」。
-            }
-        }
-    }
-
-    /// 上半：两列速率，各自下面挂「本次累计」。
-    private var trafficRow: some View {
-        let inactive = model.ocStateLoaded && (!oc.installed || !oc.running)
-        return HStack(spacing: 0) {
-            rateColumn("下载", value: formatSpeed(metrics.download),
-                       total: formatBytes(Double(metrics.downloadTotal)),
-                       icon: "arrow.down.circle.fill", color: .blue,
-                       loading: liveLoading)
-
-            CardVerticalRule()
-
-            rateColumn("上传", value: formatSpeed(metrics.upload),
-                       total: formatBytes(Double(metrics.uploadTotal)),
-                       icon: "arrow.up.circle.fill", color: .purple,
-                       loading: liveLoading)
-                .padding(.leading, 14)
-        }
-        .opacity(inactive ? 0.65 : 1)
-    }
-
-    private func rateColumn(_ label: String, value: String, total: String,
-                            icon: String, color: Color,
-                            loading: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Label(label, systemImage: icon)
-                .font(.system(size: 12))
-                .foregroundStyle(color)
-            LoadedSwap(loaded: !loading) {
-                Text(value)
-                    .font(.system(size: 22, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(color)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-            } placeholder: {
-                SkeletonBar(width: 86, height: 20, radius: 7)
-                    .frame(height: 27, alignment: .leading)
-            }
-            LoadedSwap(loaded: !loading) {
-                Text("累计 \(total)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            } placeholder: {
-                SkeletonBar(width: 68, height: 10)
-                    .frame(height: 13, alignment: .leading)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// 下半：2×2 指标表。格子没有底色，只靠统一细线分格。
-    private var statsGrid: some View {
-        let loading = liveLoading
-        let inactive = model.ocStateLoaded && (!oc.installed || !oc.running)
-        return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                statCell("连接数", "\(metrics.connections)",
-                         icon: "point.3.connected.trianglepath.dotted", color: .teal,
-                         loading: loading)
-                CardVerticalRule()
-                statCell("内存", formatBytes(Double(metrics.memory)),
-                         icon: "memorychip", color: .indigo,
-                         loading: loading)
-                    .padding(.leading, 14)
-            }
-            .padding(.vertical, 8)
-
-            CardRule()
-
-            HStack(spacing: 0) {
-                // CPU 和概览页的 CPU 圆环用同一个主色蓝，不再用橙——橙色留给温度和告警。
-                statCell("CPU", String(format: "%.1f%%", metrics.cpu),
-                         icon: "cpu", color: .blue,
-                         loading: loading)
-                CardVerticalRule()
-                statCell("负载", String(format: "%.1f%%", metrics.load),
-                         icon: "speedometer", color: .purple,
-                         loading: loading)
-                    .padding(.leading, 14)
-            }
-            .padding(.vertical, 8)
-        }
-        .opacity(inactive ? 0.65 : 1)
-    }
-
-    /// 一格指标：小图标 + 「名称 / 数值」两行，没有底也没有边。
-    private func statCell(_ label: String, _ value: String,
-                          icon: String, color: Color,
-                          loading: Bool = false) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(color)
-                .frame(width: 15)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(label)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                LoadedSwap(loaded: !loading) {
-                    Text(value)
-                        .font(.system(size: 15, weight: .semibold))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                } placeholder: {
-                    SkeletonBar(width: 44, height: 13)
-                        .frame(height: 18, alignment: .leading)
-                }
-            }
-
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
+    // MARK: - 实时状态已独立为 ProxyLiveCard（隔离 2 秒轮询，避免 ProxyView 整页重绘）
 
     // MARK: - 配置
 
@@ -1052,8 +902,16 @@ private struct ProxyConfigCenterView: View {
                 SubscriptionEditView(subscription: sub)
             }
         }
+        .onAppear {
+            model.pushSecondarySuspend()
+        }
+        .onDisappear {
+            model.popSecondarySuspend()
+        }
         .task {
             model.clearNotice()
+            try? await Task.sleep(for: .milliseconds(240))
+            if Task.isCancelled { return }
             await model.refreshOpenClash()
             await model.loadSubscriptions(silent: true)
             await model.loadSubscriptionUsages()
@@ -1638,12 +1496,11 @@ private struct ProxyConfigModeBar: View {
     let subCount: Int
 
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(BackgroundImageStore.onKey) private var bgOn = false
-    @AppStorage(BackgroundImageStore.opacityKey) private var bgOpacity = 0.6
     @Namespace private var indicator
 
     var body: some View {
-        let fillAlpha = SurfaceAlpha.fill(on: bgOn, value: bgOpacity)
+        let store = BackgroundImageStore.shared
+        let fillAlpha = store.surfaceFillAlpha
         let dark = colorScheme == .dark
         let trayColor = dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.055)
         let activeFill = dark
@@ -2074,5 +1931,144 @@ extension SubscriptionUsage {
         if left == 0 { return .red }
         if left <= 7 { return .orange }
         return .secondary
+    }
+}
+
+/// OpenClash 实时状态独立卡片：将每 2 秒跳变的 `ocMetrics` 隔离在局部视图里，避免触发 `ProxyView` 整页重算。
+private struct ProxyLiveCard: View {
+    @Environment(AppModel.self) private var model: AppModel
+
+    private var oc: OpenClashInfo { model.openClash }
+    private var metrics: OpenClashMetrics { model.ocMetrics }
+    private var liveLoading: Bool {
+        !model.ocStateLoaded || (oc.installed && oc.running && !model.ocMetricsLoaded)
+    }
+
+    var body: some View {
+        SectionCard("实时状态", icon: "waveform.path.ecg") {
+            VStack(spacing: 0) {
+                trafficRow
+                    .padding(.bottom, 13)
+
+                CardRule()
+
+                statsGrid
+                    .padding(.top, 12)
+            }
+        }
+    }
+
+    private var trafficRow: some View {
+        let inactive = model.ocStateLoaded && (!oc.installed || !oc.running)
+        return HStack(spacing: 0) {
+            rateColumn("下载", value: formatSpeed(metrics.download),
+                       total: formatBytes(Double(metrics.downloadTotal)),
+                       icon: "arrow.down.circle.fill", color: .blue,
+                       loading: liveLoading)
+
+            CardVerticalRule()
+
+            rateColumn("上传", value: formatSpeed(metrics.upload),
+                       total: formatBytes(Double(metrics.uploadTotal)),
+                       icon: "arrow.up.circle.fill", color: .purple,
+                       loading: liveLoading)
+                .padding(.leading, 14)
+        }
+        .opacity(inactive ? 0.65 : 1)
+    }
+
+    private func rateColumn(_ label: String, value: String, total: String,
+                            icon: String, color: Color,
+                            loading: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label(label, systemImage: icon)
+                .font(.system(size: 12))
+                .foregroundStyle(color)
+            LoadedSwap(loaded: !loading) {
+                Text(value)
+                    .font(.system(size: 22, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            } placeholder: {
+                SkeletonBar(width: 86, height: 20, radius: 7)
+                    .frame(height: 27, alignment: .leading)
+            }
+            LoadedSwap(loaded: !loading) {
+                Text("累计 \(total)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            } placeholder: {
+                SkeletonBar(width: 68, height: 10)
+                    .frame(height: 13, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var statsGrid: some View {
+        let loading = liveLoading
+        let inactive = model.ocStateLoaded && (!oc.installed || !oc.running)
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                statCell("连接数", "\(metrics.connections)",
+                         icon: "point.3.connected.trianglepath.dotted", color: .teal,
+                         loading: loading)
+                CardVerticalRule()
+                statCell("内存", formatBytes(Double(metrics.memory)),
+                         icon: "memorychip", color: .indigo,
+                         loading: loading)
+                    .padding(.leading, 14)
+            }
+            .padding(.vertical, 8)
+
+            CardRule()
+
+            HStack(spacing: 0) {
+                statCell("CPU", String(format: "%.1f%%", metrics.cpu),
+                         icon: "cpu", color: .blue,
+                         loading: loading)
+                CardVerticalRule()
+                statCell("负载", String(format: "%.1f%%", metrics.load),
+                         icon: "speedometer", color: .purple,
+                         loading: loading)
+                    .padding(.leading, 14)
+            }
+            .padding(.vertical, 8)
+        }
+        .opacity(inactive ? 0.65 : 1)
+    }
+
+    private func statCell(_ label: String, _ value: String,
+                          icon: String, color: Color,
+                          loading: Bool = false) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(color)
+                .frame(width: 15)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                LoadedSwap(loaded: !loading) {
+                    Text(value)
+                        .font(.system(size: 15, weight: .semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                } placeholder: {
+                    SkeletonBar(width: 44, height: 13)
+                        .frame(height: 18, alignment: .leading)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

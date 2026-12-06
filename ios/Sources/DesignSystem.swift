@@ -325,11 +325,9 @@ struct SkeletonLines: View {
         let ratios = widths.isEmpty ? [1] : widths
         return VStack(alignment: .leading, spacing: spacing) {
             ForEach(0..<max(1, count), id: \.self) { index in
-                GeometryReader { proxy in
-                    SkeletonBar(width: proxy.size.width * ratios[index % ratios.count],
-                                height: height)
-                }
-                .frame(height: height)
+                SkeletonBar(height: height)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scaleEffect(x: ratios[index % ratios.count], y: 1, anchor: .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

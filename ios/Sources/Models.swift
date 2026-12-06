@@ -127,7 +127,7 @@ struct RouterProfile: Codable, Identifiable, Equatable {
     }
 }
 
-struct DeviceInfo: Identifiable {
+struct DeviceInfo: Identifiable, Equatable {
     let id = UUID()
     var ip: String
     var mac: String
@@ -139,9 +139,16 @@ struct DeviceInfo: Identifiable {
     /// 于是关掉的手机、搬走的笔记本永远显示「在线」。
     /// 现在这条由 ARP / 邻居表 / WiFi 关联表三处交叉得出，租约只负责名字。
     var online: Bool = true
+
+    static func == (lhs: DeviceInfo, rhs: DeviceInfo) -> Bool {
+        lhs.ip == rhs.ip
+            && lhs.mac == rhs.mac
+            && lhs.name == rhs.name
+            && lhs.online == rhs.online
+    }
 }
 
-struct OverviewStats {
+struct OverviewStats: Equatable {
     var cpu: Double = 0
     var memoryUsed: UInt64 = 0
     var memoryTotal: UInt64 = 0
@@ -164,7 +171,7 @@ struct OverviewStats {
     var wanDevice = ""
 }
 
-struct RouterInfo {
+struct RouterInfo: Equatable {
     var hostname = ""
     var model = ""
     var architecture = ""
@@ -205,7 +212,7 @@ enum UplinkKind: String {
 /// v2.8.0 补实时速率 / 累计流量 / 连接数 / 保留 IP）。
 ///
 /// 只读采集；写操作在 `AppModel` 里另起一组（v2.7.0 起）。
-struct NetworkInfo {
+struct NetworkInfo: Equatable {
     /// 第一次采集回来之前为 false，界面据此把数值位置先占住（避免卡片长高再缩回）。
     var loaded = false
 
@@ -488,7 +495,7 @@ enum UplinkMode: String, CaseIterable, Identifiable {
 }
 
 /// 一个选项（标签 + 存进 uci 的值）。
-struct RepeaterChoice: Identifiable {
+struct RepeaterChoice: Identifiable, Equatable {
     var label: String
     var value: String
     var id: String { value }
@@ -531,7 +538,7 @@ struct UsbUplink: Equatable {
 /// - `enable_disguise`（启用伪装）→ `repeater.@network[*].disguise`；
 /// - `allow_auto_portal`（自动启用公共热点认证模式）→ `repeater.@network[*].auto_portal`；
 /// - MAC 模式 → `repeater.@network[*].macaddr`，前缀 `r,` 随机 / `c,` 克隆。
-struct RepeaterInfo {
+struct RepeaterInfo: Equatable {
     /// 中继整体开关（`repeater.@main[0].disabled` 取反）。
     var enabled = false
     /// 正在连的上级网络名。
@@ -1178,7 +1185,7 @@ struct OpenClashInfo: Equatable {
     var panelURL: URL?
 }
 
-struct OpenClashMetrics {
+struct OpenClashMetrics: Equatable {
     var upload: Double = 0
     var download: Double = 0
     var uploadTotal: UInt64 = 0
@@ -1434,7 +1441,7 @@ struct AccessCheck: Identifiable {
     var tested = false
 }
 
-struct FlashInfo {
+struct FlashInfo: Equatable {
     var total: UInt64 = 0
     var systemUsed: UInt64 = 0
     var appUsed: UInt64 = 0
@@ -1508,6 +1515,20 @@ struct FanControlState: Equatable {
     /// 有没有成功读过一次。没读过之前不能一口咬定「未安装」——
     /// 刚打开面板那半秒，`installed` 还是默认的 false。
     var loaded = false
+
+    // 官方温控（/etc/config/glfan + /etc/init.d/gl_fan）
+    /// 路由器是否具备官方温控配置（`/etc/config/glfan` 是否存在）。
+    var officialSupported = false
+    /// 官方温控是否启用（`glfan.globals.enabled != "0"`）。
+    var officialEnabled = true
+    /// 官方温控目标温度阈值（°C，`glfan.globals.temperature`，官方范围 70~90）。
+    var officialTemperature = 75
+    /// 官方温控最小可调温度（°C，`glfan.globals.minimum_temperature`，默认 70）。
+    var officialMinTemperature = 70
+    /// 官方温控提示阈值（°C，`glfan.globals.warn_temperature`，低于等于此值时风扇可能持续运行，默认 75）。
+    var officialWarnTemperature = 75
+    /// 官方 `gl_fan` 服务是否在运行。
+    var officialRunning = false
 
     // 配置（UCI）
     var enabled = false

@@ -102,11 +102,11 @@ final class AppModel {
     private static let offlineMinutesKey = "offlineRemoveMinutes"
 
     /// 被删掉的设备：MAC → 删除时间。
-    private var hiddenDeviceKeys: [String: Date] = [:]
+    @ObservationIgnored private var hiddenDeviceKeys: [String: Date] = [:]
     /// 每台设备「第一次被发现离线」的时刻，用来算自动清理的时长。
-    private var offlineSince: [String: Date] = [:]
+    @ObservationIgnored private var offlineSince: [String: Date] = [:]
     /// 采集到的全部设备（含被删掉的）。筛选后的才是 `devices`。
-    private var allDevices: [DeviceInfo] = []
+    @ObservationIgnored private var allDevices: [DeviceInfo] = []
 
     /// 风扇控制（gl-fanctrl 插件）。只在打开控制面板时才去问，不跟着轮询跑：
     /// 一份配置要塞十来次 uci，每 2 秒问一次纯属浪费路由器的 CPU。
@@ -176,7 +176,7 @@ final class AppModel {
     /// 它带回来的是**改之前**的值，回来就把刚关掉的开关又打开——真机上表现为
     /// 「第一次进这页，开关关了它自己又打开」。这里把未确认的改动压住，
     /// 直到某次读列表真的读回同一个值才放手。
-    private var pendingEnabled: [String: Bool] = [:]
+    @ObservationIgnored private var pendingEnabled: [String: Bool] = [:]
     private(set) var subsLoaded = false
     /// 正在读当前配置那一条订阅的流量。界面用它显示「正在读取流量…」。
     ///
@@ -196,18 +196,18 @@ final class AppModel {
     /// 上一次读成功的时间点，卡片上显示「几分钟前」。
     private(set) var subUsageAt: Date?
     /// 上一次读成功的时间：来回切页面时 30 秒内不重复打机场接口。
-    private var subUsageFetchedAt: Date?
+    @ObservationIgnored private var subUsageFetchedAt: Date?
     /// 上一次**真正发出请求**的时间，成败都记（v2.4.22）。
     ///
     /// 自动加载的节流靠它：失败时 `subUsageFetchedAt` 不会更新，只看那一个的话，
     /// 每切一次页就会重打一次机场接口，机场那边看着像在刷订阅。
-    private var subUsageAttemptAt: Date?
+    @ObservationIgnored private var subUsageAttemptAt: Date?
     /// 用量缓存（键是订阅名）。
     ///
     /// 必须留着：`loadSubscriptions` 每次都会拿 UCI 重造一遍数组，`usage` 随之清零。
     /// 没有这份缓存，30 秒内第二次进这一页就会看到「流量没了」——数据其实还在，
     /// 只是被列表刷新冲掉了。
-    private var subUsageCache: [String: SubscriptionUsage] = [:]
+    @ObservationIgnored private var subUsageCache: [String: SubscriptionUsage] = [:]
     /// 落盘的流量快照（v2.4.25），键是**配置文件名全名**（`Aurora.yaml`，小写去空白）。
     ///
     /// 为什么不用订阅名做键：冷启动第一帧订阅列表还没读回来（`loadSubscriptions`
@@ -244,52 +244,54 @@ final class AppModel {
     /// 当前在看的标签页。采集只跟着它走：切到设置页就完全停下。
     private(set) var activePage: AppPage = .overview
 
-    private var ssh = SSHService()
+    @ObservationIgnored private var ssh = SSHService()
     /// 正在尝试建立的新会话：成功之后才顶替掉 `ssh`，
     /// 失败或用户中途停止时旧会话还活着，界面可以直接退回上一台路由器。
-    private var attemptService: SSHService?
+    @ObservationIgnored private var attemptService: SSHService?
     /// 这次尝试开始时连着谁，用来失败/取消后回滚。
-    private var attemptFallback: (profileID: UUID?, password: String?, connected: Bool)?
+    @ObservationIgnored private var attemptFallback: (profileID: UUID?, password: String?, connected: Bool)?
     /// 当前 SSH 会话实际连的是哪个连接（不是「选中」的那个），
     /// 回滚时以它为准，避免把刚点到一半的新连接当成上一台。
     private var sessionProfileID: UUID?
     /// 尝试序号：取消后旧任务收尾时据此判断自己是否已经过期。
-    private var attemptToken = 0
+    @ObservationIgnored private var attemptToken = 0
     /// 上一次连接尝试是否失败（不是取消），弹窗据此决定显示失败还是成功。
     private(set) var lastConnectFailed = false
     /// 这次尝试的目标。失败回滚后 `currentProfile` 已经变回上一台了，
     /// 弹窗的标题和「重试」得靠它，不能用 currentProfile。
     private(set) var attemptTarget: (profile: RouterProfile, password: String)?
-    private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
     /// 错误提示的自动消失计时器。
-    private var errorExpiry: Task<Void, Never>?
+    @ObservationIgnored private var errorExpiry: Task<Void, Never>?
     /// 网络代理页「拿到状态后跑一次访问检测」的开关，进页面置真、跑完置假。
-    private var pendingAccessCheck = false
+    @ObservationIgnored private var pendingAccessCheck = false
     /// 最近一次访问检测的时间，界面上用来显示「最近检测 xx:xx」。
     private(set) var lastAccessCheckAt: Date?
-    private var activePassword: String?
-    private var lastSuccessfulPoll: Date?
-    private var lastReconnectAttempt: Date?
+    @ObservationIgnored private var activePassword: String?
+    @ObservationIgnored private var lastSuccessfulPoll: Date?
+    @ObservationIgnored private var lastReconnectAttempt: Date?
     /// 退到后台的时刻（v3.3.8）。回前台时用它判断「旧会话还值不值得探」：
     /// 三分钟内探一下（连接多半还活着，直接复用），超过就直接完整重连。
-    private var backgroundedAt: Date?
+    @ObservationIgnored private var backgroundedAt: Date?
+    /// 停留在不需要 2 秒轮询的二级页期间挂起父页轮询的引用计数。
+    @ObservationIgnored private var secondarySuspendCount = 0
     /// CPU / 网速都是「两次读数做差再除以时间」算出来的，所以必须记住上一拍的时间。
     /// 缺了这个时间戳，两轮挨得太近时除的是一个几十毫秒的窗口，占用率会蹦到 100%。
-    private var lastCpuTotal: Double?
-    private var lastCpuIdle: Double?
-    private var lastCpuDate: Date?
-    private var lastRx: Double?
-    private var lastTx: Double?
-    private var lastNetDate: Date?
+    @ObservationIgnored private var lastCpuTotal: Double?
+    @ObservationIgnored private var lastCpuIdle: Double?
+    @ObservationIgnored private var lastCpuDate: Date?
+    @ObservationIgnored private var lastRx: Double?
+    @ObservationIgnored private var lastTx: Double?
+    @ObservationIgnored private var lastNetDate: Date?
     /// 上一轮采集的开始时间：切页时用它挡掉「紧接着又来一轮」的重复采集。
-    private var lastTickAt: Date?
-    private var lastOcPid = ""
-    private var lastOcTicks: Double?
-    private var lastOcTotal: Double?
+    @ObservationIgnored private var lastTickAt: Date?
+    @ObservationIgnored private var lastOcPid = ""
+    @ObservationIgnored private var lastOcTicks: Double?
+    @ObservationIgnored private var lastOcTotal: Double?
     /// /traffic 取不到时的兜底基线：用 /connections 的累计值做差算速度。
-    private var lastOcUploadTotal: UInt64?
-    private var lastOcDownloadTotal: UInt64?
-    private var lastOcTotalDate: Date?
+    @ObservationIgnored private var lastOcUploadTotal: UInt64?
+    @ObservationIgnored private var lastOcDownloadTotal: UInt64?
+    @ObservationIgnored private var lastOcTotalDate: Date?
 
     init() {
         // 这两个有 didSet，必须在 init 里显式赋值（在 init 里赋值不会触发 didSet）。
@@ -425,7 +427,8 @@ final class AppModel {
 
     /// 采集结果 → 可见列表。被删掉的、还没上线的都不进来。
     private func applyDeviceVisibility() {
-        devices = allDevices.filter { hiddenDeviceKeys[aliasKey($0)] == nil }
+        let nextDevices = allDevices.filter { hiddenDeviceKeys[aliasKey($0)] == nil }
+        if nextDevices != devices { devices = nextDevices }
     }
 
     private func loadHiddenDevices() {
@@ -793,6 +796,7 @@ final class AppModel {
     func disconnect(keepPassword: Bool = false) async {
         pollTask?.cancel()
         pollTask = nil
+        secondarySuspendCount = 0
         pendingAccessCheck = false
         ssh.disconnect()
         attemptService?.cancelAttempt()
@@ -1145,6 +1149,7 @@ final class AppModel {
     private func startPolling(refreshNow: Bool = false) {
         pollTask?.cancel()
         pollTask = nil
+        guard secondarySuspendCount == 0 else { return }
         guard !periodicItems.isEmpty else { return }
         // 上一轮刚跑完（比如切页切得很快）就不再插队，直接进循环。
         let justPolled = lastTickAt.map { Date().timeIntervalSince($0) < 0.8 } ?? false
@@ -1155,6 +1160,9 @@ final class AppModel {
         pollTask = Task { [weak self] in
             guard let self else { return }
             if immediate {
+                // 让出 120ms 给 Tab 切换/导航首帧完成绘制，避免在动画当帧抢占主线程。
+                try? await Task.sleep(for: .milliseconds(120))
+                if Task.isCancelled { return }
                 await self.pollTick(includeOnce: true)
                 if Task.isCancelled { return }
             }
@@ -1177,6 +1185,24 @@ final class AppModel {
                 let remaining = interval - Date().timeIntervalSince(started)
                 try? await Task.sleep(for: .milliseconds(Int(max(0.25, remaining) * 1000)))
             }
+        }
+    }
+
+    /// 进入不需要父页 2 秒轮询的二级页时暂停后台轮询，
+    /// 避免 push/pop 动画期间底栈页面同步重绘卡顿，也避免抢占 SSH 串行通道。
+    func pushSecondarySuspend() {
+        secondarySuspendCount += 1
+        if secondarySuspendCount == 1 {
+            pollTask?.cancel()
+            pollTask = nil
+        }
+    }
+
+    /// 退出二级页后按引用计数恢复父页轮询。
+    func popSecondarySuspend() {
+        secondarySuspendCount = max(0, secondarySuspendCount - 1)
+        if secondarySuspendCount == 0, connected {
+            startPolling(refreshNow: false)
         }
     }
 
@@ -1290,24 +1316,32 @@ final class AppModel {
     }
 
     private func apply(_ sections: [String: String], items: [PollItem]) {
-        if items.contains(.core) {
-            applyCore(sections)
-            // 只有真读到 `STAT` 才算「这一块有了」。空段说明这一拍命令没跑通，
-            // 保持 false 让占位继续盖着，别先画一版 0% 再纠正。
-            if !firstLine(sections["STAT"] ?? "").isEmpty { statsLoaded = true }
-        }
-        if items.contains(.sensors) {
-            updateSensors(temp: sections["TEMP"] ?? "",
-                          fan: sections["FAN"] ?? "",
-                          pwm: sections["FANPWM"] ?? "")
-            // 无温度/风扇传感器的机型，节点存在但输出为空——只要拿到段就收口，不再一直画占位。
-            if sections["TEMP"] != nil || sections["FAN"] != nil { sensorsLoaded = true }
+        let hasCore = items.contains(.core)
+        let hasSensors = items.contains(.sensors)
+        if hasCore || hasSensors {
+            var nextStats = stats
+            if hasCore {
+                applyCore(sections, into: &nextStats)
+                // 只有真读到 `STAT` 才算「这一块有了」。空段说明这一拍命令没跑通，
+                // 保持 false 让占位继续盖着，别先画一版 0% 再纠正。
+                if !statsLoaded, !firstLine(sections["STAT"] ?? "").isEmpty { statsLoaded = true }
+            }
+            if hasSensors {
+                updateSensors(temp: sections["TEMP"] ?? "",
+                              fan: sections["FAN"] ?? "",
+                              pwm: sections["FANPWM"] ?? "",
+                              into: &nextStats)
+                // 无温度/风扇传感器的机型，节点存在但输出为空——只要拿到段就收口，不再一直画占位。
+                if !sensorsLoaded, (sections["TEMP"] != nil || sections["FAN"] != nil) { sensorsLoaded = true }
+            }
+            if nextStats != stats { stats = nextStats }
+            if hasCore { appendHistory() }
         }
         if items.contains(.flash) {
             updateFlash(sections["FLASH"] ?? "")
             // 闪存读不到内容时 `updateFlash` 会原样返回；但「问过、确实没有」
             // 也要收口，否则卡片会一直挂着占位。段存在就算问过了。
-            if sections["FLASH"] != nil { flashLoaded = true }
+            if !flashLoaded, sections["FLASH"] != nil { flashLoaded = true }
         }
         if items.contains(.devices) { updateDevices(sections) }
         if items.contains(.network) { applyNetwork(sections) }
@@ -1344,9 +1378,9 @@ final class AppModel {
         if info != openClash { openClash = info }
     }
 
-    private func applyCore(_ sections: [String: String]) {
-        updateCPU(sections["STAT"] ?? "")
-        updateMemory(sections["MEMINFO"] ?? "")
+    private func applyCore(_ sections: [String: String], into stats: inout OverviewStats) {
+        updateCPU(sections["STAT"] ?? "", into: &stats)
+        updateMemory(sections["MEMINFO"] ?? "", into: &stats)
         let wan = parseWanDevice(sections["ROUTE"] ?? "")
         if !wan.isEmpty, wan != stats.wanDevice {
             stats.wanDevice = wan
@@ -1354,7 +1388,7 @@ final class AppModel {
             lastTx = nil
             lastNetDate = nil
         }
-        updateNetwork(sections["DEV"] ?? "")
+        updateNetwork(sections["DEV"] ?? "", into: &stats)
         if let value = firstLine(sections["UPTIME"]).split(separator: " ").first,
            let uptime = Double(value) {
             stats.uptime = uptime
@@ -1365,7 +1399,6 @@ final class AppModel {
         if loadValues.count >= 1 { stats.load = loadValues[0] }
         if loadValues.count >= 2 { stats.load5 = loadValues[1] }
         if loadValues.count >= 3 { stats.load15 = loadValues[2] }
-        appendHistory()
     }
 
     /// 网络页：把一轮采集拆成 `NetworkInfo`。
@@ -2143,7 +2176,7 @@ private struct NetVap {
         info.wifiGroups = groups
         info.mloSupported = mloSupported
 
-        network = info
+        if info != network { network = info }
     }
 
     /// `gl-clients` 的 `iface`：`5G` / `2.4G` / `cable`。换成界面上的说法。
@@ -3965,8 +3998,8 @@ private struct NetVap {
             value.load = max(0, load[1] / cores * 100)
         }
         value.apiReachable = reachable
-        ocMetrics = value
-        ocMetricsLoaded = true
+        if value != ocMetrics { ocMetrics = value }
+        if !ocMetricsLoaded { ocMetricsLoaded = true }
         // 只在换边时写（见 `ocPanelReachable` 的注释）：面板卡读的是这一个 bool，
         // 不是每 2 秒都在变的 `ocMetrics`。
         if ocPanelReachable != reachable { ocPanelReachable = reachable }
@@ -3994,11 +4027,13 @@ private struct NetVap {
             } else {
                 value.firmware = parseRelease(sections["RELEASE"] ?? "")
             }
-            routerInfo = value
-            dpiSupported = (firstLine(sections["DPI"]) == "1")
-            dpiEnabled = (firstLine(sections["DPIEN"]) == "1")
+            if value != routerInfo { routerInfo = value }
+            let nextDpiSupported = (firstLine(sections["DPI"]) == "1")
+            let nextDpiEnabled = (firstLine(sections["DPIEN"]) == "1")
+            if nextDpiSupported != dpiSupported { dpiSupported = nextDpiSupported }
+            if nextDpiEnabled != dpiEnabled { dpiEnabled = nextDpiEnabled }
             // 命令执行成功且返回了段数据就算问过（极简固件即使缺某些字段也不卡死骨架）。
-            if !sections.isEmpty || !value.model.isEmpty || !value.hostname.isEmpty || !value.kernel.isEmpty {
+            if !infoLoaded, (!sections.isEmpty || !value.model.isEmpty || !value.hostname.isEmpty || !value.kernel.isEmpty) {
                 infoLoaded = true
             }
             // 名称留空的连接靠这个标题，采到就存下来。
@@ -4657,7 +4692,7 @@ private struct NetVap {
 
     // MARK: - 风扇控制
 
-    /// 读一次风扇状态：插件配置（UCI）+ 温度 / 转速 / PWM + 两个服务的运行情况。
+    /// 读一次风扇状态：插件配置（gl-fanctrl）+ 官方温控配置（glfan）+ 温度 / 转速 / PWM + 服务运行态。
     ///
     /// 一条命令取全，失败也不弹红字：面板上有刷新按钮，重连之后自己会补上。
     func refreshFan() async {
@@ -4667,21 +4702,17 @@ private struct NetVap {
             var next = parseFan(sections)
             // 状态段完全没回来（通道被切断）时不要覆盖上一次的结果，
             // 否则面板会瞬间变成「未安装插件」。
-            guard next.installed || !(sections["FANCTRL"] ?? "").isEmpty else { return }
+            guard next.installed || next.officialSupported
+                    || !(sections["FANCTRL"] ?? "").isEmpty
+                    || !(sections["GLFAN"] ?? "").isEmpty else { return }
             next.loaded = true
-            fan = next
+            if next != fan { fan = next }
         } catch {
             return
         }
     }
 
     /// 只读运行态的一次刷新：温度 / 转速 / PWM / 守护进程，**不读 UCI 配置**。
-    ///
-    /// 面板开着的时候每 2 秒跑这条。之前面板只在打开那一刻读一次，之后温度、转速、
-    /// PWM 全是开机那张快照——风扇明明已经从 32% 爬到 60%，界面还显示 32%。
-    /// 也不能直接复用 `refreshFan()`：`uci show` 要 fork 好几次、回来十几行配置，
-    /// 而这些配置在用户按「应用」之前不会变；更要紧的是整份 `fan` 被覆盖会触发
-    /// 面板的 `onChange` 把正在拖的曲线草稿顶回旧值。
     func refreshFanRuntime() async {
         guard connected, !fanBusy else { return }
         do {
@@ -4690,20 +4721,45 @@ private struct NetVap {
             // 否则界面会瞬间从「65°」跳成「—」。
             guard sections["FANTEMP"] != nil || sections["FANRPM"] != nil
                     || sections["FANPWM"] != nil else { return }
+            var next = fan
             if let value = firstNumber(sections["FANTEMP"]) {
-                fan.temperature = value > 200 ? value / 1000 : value
+                next.temperature = value > 200 ? value / 1000 : value
             }
             if let value = firstNumber(sections["FANRPM"]) {
-                fan.rpm = value
+                next.rpm = value
             }
             if let pwm = parseFanPWM(sections["FANPWM"] ?? "") {
-                fan.pwmPercent = pwm
+                next.pwmPercent = pwm
             }
             for line in (sections["FANSVC"] ?? "").split(separator: "\n") {
-                if line.hasPrefix("plugin=") { fan.pluginRunning = line.hasSuffix("1") }
+                if line.hasPrefix("plugin=") { next.pluginRunning = line.hasSuffix("1") }
+                if line.hasPrefix("official=") { next.officialRunning = line.hasSuffix("1") }
             }
+            if next != fan { fan = next }
         } catch {
             return
+        }
+    }
+
+    /// 设置官方温控目标温度阈值（°C），写入 `/etc/config/glfan` 并重启 `/etc/init.d/gl_fan`。
+    func applyOfficialFanTemperature(_ temperature: Int) async {
+        guard connected, !fanBusy else { return }
+        let low = min(max(fan.officialMinTemperature, 40), 85)
+        let clamped = min(max(temperature, low), 90)
+        fanBusy = true
+        defer { fanBusy = false }
+        let cmd = "uci -q set glfan.globals.temperature=\(clamped); uci -q commit glfan 2>/dev/null && echo committed; /etc/init.d/gl_fan restart >/dev/null 2>&1 || true; sleep 1; true"
+        do {
+            let output = try await execute(cmd)
+            guard output.contains("committed") else {
+                presentError("官方温控阈值写入失败：请确认路由器支持 glfan 配置")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(900))
+            await refreshFan()
+            notice = Notice(kind: .ok, title: "官方温控阈值已应用", detail: "\(clamped) °C")
+        } catch {
+            presentError(describe(error))
         }
     }
 
@@ -4825,6 +4881,27 @@ private struct NetVap {
             }
         }
 
+        // 解析官方温控配置文件（/etc/config/glfan）。
+        let glfanDump = sections["GLFAN"] ?? ""
+        state.officialSupported = glfanDump.split(separator: "\n")
+            .contains { String($0).trimmingCharacters(in: .whitespaces) == "supported" }
+        for line in glfanDump.split(separator: "\n") {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let key = line[line.startIndex..<eq].split(separator: ".").last.map(String.init) ?? ""
+            let raw = String(line[line.index(after: eq)...])
+            let value = raw.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+            switch key {
+            case "enabled": state.officialEnabled = value != "0" && value != "false"
+            case "temperature":
+                if let v = Int(Double(value) ?? -1), v >= 30, v <= 105 { state.officialTemperature = v }
+            case "minimum_temperature":
+                if let v = Int(Double(value) ?? -1), v >= 30, v <= 85 { state.officialMinTemperature = v }
+            case "warn_temperature":
+                if let v = Int(Double(value) ?? -1), v >= 30, v <= 95 { state.officialWarnTemperature = v }
+            default: break
+            }
+        }
+
         // 温度：/proc/gl-hw-info/temperature 是摄氏度，thermal_zone 是毫摄氏度，
         // 两者混在同一个段里按行输出，靠「大于 200 就除以 1000」区分。
         if let value = firstNumber(sections["FANTEMP"]) {
@@ -4842,6 +4919,7 @@ private struct NetVap {
 
         for line in (sections["FANSVC"] ?? "").split(separator: "\n") {
             if line.hasPrefix("plugin=") { state.pluginRunning = line.hasSuffix("1") }
+            if line.hasPrefix("official=") { state.officialRunning = line.hasSuffix("1") }
         }
         return state
     }
@@ -6062,7 +6140,7 @@ private struct NetVap {
     /// 概览，CPU 就飙到 100%」——数字是量出来的噪声，不是路由器真的忙。
     /// 这里要求窗口至少 0.8 秒，太短的这一拍直接丢掉且不动基线，
     /// 下一拍仍然按一个完整间隔来算，读数就稳定了。
-    private func updateCPU(_ text: String) {
+    private func updateCPU(_ text: String, into stats: inout OverviewStats) {
         guard let line = text.split(separator: "\n").first(where: { $0.hasPrefix("cpu ") }) else { return }
         let values = line.split(separator: " ").dropFirst().compactMap { Double($0) }
         guard values.count >= 4 else { return }
@@ -6083,7 +6161,7 @@ private struct NetVap {
         lastCpuDate = now
     }
 
-    private func updateMemory(_ text: String) {
+    private func updateMemory(_ text: String, into stats: inout OverviewStats) {
         var total: UInt64 = 0
         var available: UInt64 = 0
         for line in text.split(separator: "\n") {
@@ -6140,12 +6218,13 @@ private struct NetVap {
             let remainAfterApp = hwTotal - app
             let avail = min(remainAfterApp, fsAvail)
             let sys = remainAfterApp - avail
-            flashInfo = FlashInfo(
+            let nextFlash = FlashInfo(
                 total: hwTotal,
                 systemUsed: sys,
                 appUsed: app,
                 available: avail
             )
+            if nextFlash != flashInfo { flashInfo = nextFlash }
             return
         }
 
@@ -6159,12 +6238,13 @@ private struct NetVap {
         guard capacity > 0 else { return }
         if capacity < used { capacity = used }
 
-        flashInfo = FlashInfo(
+        let nextFlash = FlashInfo(
             total: capacity,
             systemUsed: romUsed,
             appUsed: fsUsed,
             available: capacity > used ? capacity - used : 0
         )
+        if nextFlash != flashInfo { flashInfo = nextFlash }
     }
 
     /// 解析 `/proc/gl-hw-info/flash_size` 等硬件节点输出的容量字符串。
@@ -6203,7 +6283,7 @@ private struct NetVap {
         return UInt64((value * multiplier).rounded())
     }
 
-    private func updateNetwork(_ text: String) {
+    private func updateNetwork(_ text: String, into stats: inout OverviewStats) {
         guard !stats.wanDevice.isEmpty else { return }
         for line in text.split(separator: "\n") {
             let trimmed = String(line).trimmingCharacters(in: .whitespaces)
@@ -6230,7 +6310,7 @@ private struct NetVap {
         }
     }
 
-    private func updateSensors(temp: String, fan: String, pwm: String) {
+    private func updateSensors(temp: String, fan: String, pwm: String, into stats: inout OverviewStats) {
         // `TC` 是风扇插件自己读的那颗（`/proc/gl-hw-info/temperature` 指向的
         // cpu-thermal），`T` 是其余所有温区。概览这块「温度」和风扇页必须是同一个
         // 数——v3.1.1 及以前这里只取 `max()`，而这台机器 eth2p5g 的温度常年比 CPU
@@ -6706,6 +6786,9 @@ private extension AppModel {
         echo @@FANCTRL
         if [ -f /etc/config/gl_fanctrl ]; then echo installed; else echo missing; fi
         uci -q show gl_fanctrl 2>/dev/null
+        echo @@GLFAN
+        if [ -f /etc/config/glfan ]; then echo supported; else echo unsupported; fi
+        uci -q show glfan 2>/dev/null
         echo @@FANTEMP
         p=$(sed -n 1p /proc/gl-hw-info/temperature 2>/dev/null)
         if [ -n "$p" ] && [ -r "$p" ]; then read -r v < "$p"; echo "$v"; fi
@@ -6728,6 +6811,7 @@ private extension AppModel {
         done
         echo @@FANSVC
         if ps w 2>/dev/null | grep -q "[g]l-fanctrl-daemon" || ps 2>/dev/null | grep -q "[g]l-fanctrl-daemon"; then echo plugin=1; else echo plugin=0; fi
+        if pidof gl_fan >/dev/null 2>&1 || ps w 2>/dev/null | grep -q "[/]usr/bin/gl_fan"; then echo official=1; else echo official=0; fi
         true
         """)
     }
@@ -6760,6 +6844,7 @@ private extension AppModel {
         done
         echo @@FANSVC
         if ps w 2>/dev/null | grep -q "[g]l-fanctrl-daemon" || ps 2>/dev/null | grep -q "[g]l-fanctrl-daemon"; then echo plugin=1; else echo plugin=0; fi
+        if pidof gl_fan >/dev/null 2>&1 || ps w 2>/dev/null | grep -q "[/]usr/bin/gl_fan"; then echo official=1; else echo official=0; fi
         true
         """)
     }
