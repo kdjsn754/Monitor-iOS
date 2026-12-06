@@ -8,6 +8,8 @@ struct PanelTarget: Identifiable {
     var title: String = "控制面板"
     var autoLoginUser: String? = nil
     var autoLoginPassword: String? = nil
+    /// 页面加载完成后是否自动填充并提交登录凭据；关闭时顶栏会提供手动一键填入按钮。
+    var autoFillOnLoad: Bool = true
 }
 
 struct PanelView: View {
@@ -15,15 +17,18 @@ struct PanelView: View {
     var title: String = "控制面板"
     var autoLoginUser: String? = nil
     var autoLoginPassword: String? = nil
+    var autoFillOnLoad: Bool = true
 
     init(url: URL,
          title: String = "控制面板",
          autoLoginUser: String? = nil,
-         autoLoginPassword: String? = nil) {
+         autoLoginPassword: String? = nil,
+         autoFillOnLoad: Bool = true) {
         self.url = url
         self.title = title
         self.autoLoginUser = autoLoginUser
         self.autoLoginPassword = autoLoginPassword
+        self.autoFillOnLoad = autoFillOnLoad
     }
 
     init(target: PanelTarget) {
@@ -31,6 +36,7 @@ struct PanelView: View {
         self.title = target.title
         self.autoLoginUser = target.autoLoginUser
         self.autoLoginPassword = target.autoLoginPassword
+        self.autoFillOnLoad = target.autoFillOnLoad
     }
     @Environment(\.dismiss) private var dismiss
     @State private var progress: Double = 0
@@ -42,6 +48,12 @@ struct PanelView: View {
     /// 贴在页面底部，截一张图就能定位。
     @State private var probe = ""
 
+    private var canManualFillLogin: Bool {
+        !autoFillOnLoad
+            && !(autoLoginUser ?? "").isEmpty
+            && !(autoLoginPassword ?? "").isEmpty
+    }
+
     var body: some View {
         NavigationStack {
             ZStack(alignment: .top) {
@@ -51,7 +63,8 @@ struct PanelView: View {
                     error: $error,
                     probe: $probe,
                     autoLoginUser: autoLoginUser,
-                    autoLoginPassword: autoLoginPassword
+                    autoLoginPassword: autoLoginPassword,
+                    autoFillOnLoad: autoFillOnLoad
                 )
                 // v2.3.6：铺到屏幕最底。原来全屏后 WebView 只到「Home 指示条上沿」，
                 // 网页自己的底栏（代理/连接/日志/规则/设置）贴着那条线，下面留一条白带。
@@ -105,6 +118,17 @@ struct PanelView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
                         .navBarTint()
+                }
+                if canManualFillLogin {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            NotificationCenter.default.post(name: .panelFillLogin, object: nil)
+                        } label: {
+                            Image(systemName: "key.fill")
+                        }
+                        .navBarTint()
+                        .accessibilityLabel("填入凭据登录")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -161,6 +185,8 @@ extension Notification.Name {
     static let panelReload = Notification.Name("OpenWrtPanelReload")
     /// 清空 `WKWebsiteDataStore` 之后重新载入（v2.5.5）。
     static let panelClearData = Notification.Name("OpenWrtPanelClearData")
+    /// 关闭自动填充时，用户在顶栏手动点按按钮立即填入凭据并登录（v3.9.3）。
+    static let panelFillLogin = Notification.Name("OpenWrtPanelFillLogin")
 }
 
 /// 去掉滚动视图顶边那层系统「边缘薄雾」。
@@ -219,6 +245,7 @@ private struct PanelWebView: UIViewRepresentable {
     @Binding var probe: String
     var autoLoginUser: String?
     var autoLoginPassword: String?
+    var autoFillOnLoad: Bool = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -350,9 +377,11 @@ private struct PanelWebView: UIViewRepresentable {
         private let probe: Binding<String>
         private let autoLoginUser: String?
         private let autoLoginPassword: String?
+        private let autoFillOnLoad: Bool
         weak var webView: WKWebView?
         private var observer: NSObjectProtocol?
         private var clearObserver: NSObjectProtocol?
+        private var fillLoginObserver: NSObjectProtocol?
         private var autoLoginAttempts = 0
         /// 进度条兜底（v2.6.4）：见 `armProgressWatchdog()`。
         private var progressWatchdog: DispatchWorkItem?
@@ -370,6 +399,7 @@ private struct PanelWebView: UIViewRepresentable {
             self.probe = parent.$probe
             self.autoLoginUser = parent.autoLoginUser
             self.autoLoginPassword = parent.autoLoginPassword
+            self.autoFillOnLoad = parent.autoFillOnLoad
             self.initialURL = parent.url
         }
 
@@ -389,6 +419,13 @@ private struct PanelWebView: UIViewRepresentable {
                 forName: .panelClearData, object: nil, queue: .main
             ) { [weak self] _ in
                 self?.clearWebsiteData()
+            }
+            fillLoginObserver = NotificationCenter.default.addObserver(
+                forName: .panelFillLogin, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.autoLoginAttempts = 0
+                self.attemptAutoLogin(immediate: true)
             }
         }
 
@@ -437,7 +474,9 @@ private struct PanelWebView: UIViewRepresentable {
             progress.wrappedValue = 1
             hasLoadedOnce = true
             verifyTopBand()
-            attemptAutoLogin()
+            if autoFillOnLoad {
+                attemptAutoLogin()
+            }
         }
 
         // MARK: - 进度条兜底（v2.6.4）
@@ -560,14 +599,14 @@ private struct PanelWebView: UIViewRepresentable {
         ///    以前只认 `input[name=username]`，官方页永远匹配不上，就是「80 端口不会自动登录」。
         ///
         /// 失败（表单还没渲染出来）返回 false，Swift 这边隔一会儿再试一次。
-        private func attemptAutoLogin() {
+        private func attemptAutoLogin(immediate: Bool = false) {
             guard let webView,
                   let user = autoLoginUser, !user.isEmpty,
                   let password = autoLoginPassword, !password.isEmpty,
                   autoLoginAttempts < 4 else { return }
             autoLoginAttempts += 1
 
-            let delay = 0.45 * Double(autoLoginAttempts)
+            let delay = (immediate && autoLoginAttempts == 1) ? 0.05 : 0.45 * Double(autoLoginAttempts)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak webView] in
                 guard let self, let webView else { return }
                 let script = """
@@ -657,6 +696,9 @@ private struct PanelWebView: UIViewRepresentable {
             }
             if let clearObserver {
                 NotificationCenter.default.removeObserver(clearObserver)
+            }
+            if let fillLoginObserver {
+                NotificationCenter.default.removeObserver(fillLoginObserver)
             }
         }
     }

@@ -178,8 +178,9 @@ struct SettingsView: View {
         webPanelTarget = PanelTarget(
             url: url,
             title: kind.title,
-            autoLoginUser: autoFillWebLogin ? model.currentProfile?.user : nil,
-            autoLoginPassword: autoFillWebLogin ? model.currentPassword : nil
+            autoLoginUser: model.currentProfile?.user,
+            autoLoginPassword: model.currentPassword,
+            autoFillOnLoad: autoFillWebLogin
         )
     }
 

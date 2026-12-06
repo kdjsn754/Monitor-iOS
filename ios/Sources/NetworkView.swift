@@ -594,7 +594,7 @@ struct NetworkView: View {
                                         .foregroundStyle(.secondary)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background { Capsule().fill(Color(.systemGray5)) }
+                                        .background { Capsule().fill(Color.primary.opacity(0.10)) }
                                 }
 
                                 Spacer(minLength: 8)

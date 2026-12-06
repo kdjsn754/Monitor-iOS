@@ -123,24 +123,56 @@ extension View {
     }
 }
 
-/// 直接走 UIImageView 铺满壁纸，省去 GeometryReader、SwiftUI 图片缩放和过渡动画，消除 push/pop 转场掉帧。
+/// 壁纸容器视图：隔离 `UIImageView.intrinsicContentSize`，确保壁纸尺寸严格受父提议尺寸约束而非被图片像素尺寸撑大。
+private final class WallpaperContainerView: UIView {
+    let imageView = UIImageView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = true
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        backgroundColor = .clear
+
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.isOpaque = true
+        imageView.isUserInteractionEnabled = false
+        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        imageView.frame = bounds
+        addSubview(imageView)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if imageView.frame != bounds {
+            imageView.frame = bounds
+        }
+    }
+}
+
+/// 直接走容器内 UIImageView 铺满壁纸，省去 GeometryReader、SwiftUI 图片缩放和过渡动画，消除 push/pop 转场掉帧。
 private struct WallpaperLayerView: UIViewRepresentable {
     let image: UIImage
 
-    func makeUIView(context: Context) -> UIImageView {
-        let iv = UIImageView(image: image)
-        iv.contentMode = .scaleAspectFill
-        iv.clipsToBounds = true
-        iv.isOpaque = true
-        iv.isUserInteractionEnabled = false
-        iv.backgroundColor = .clear
-        return iv
+    func makeUIView(context: Context) -> WallpaperContainerView {
+        let container = WallpaperContainerView(frame: .zero)
+        container.imageView.image = image
+        return container
     }
 
-    func updateUIView(_ uiView: UIImageView, context: Context) {
-        if uiView.image !== image {
-            uiView.image = image
+    func updateUIView(_ uiView: WallpaperContainerView, context: Context) {
+        if uiView.imageView.image !== image {
+            uiView.imageView.image = image
         }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize,
+                      uiView: WallpaperContainerView,
+                      context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
     }
 }
 
@@ -157,6 +189,7 @@ struct AppBackground: View {
         return Group {
             if store.isOn, let shownImage = store.displayImage {
                 WallpaperLayerView(image: shownImage)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 gradient
             }

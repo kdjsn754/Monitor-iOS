@@ -405,8 +405,13 @@ struct DpiStatsView: View {
     }
 
     private var rankSegmentedBar: some View {
-        let trackFill = Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)
-        let activeFill = Color(.secondarySystemGroupedBackground)
+        let store = BackgroundImageStore.shared
+        let dark = colorScheme == .dark
+        let trackFill = dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.055)
+        let activeFill = dark
+            ? Color.white.opacity(0.16)
+            : Color.white.opacity(max(0.32, store.surfaceFillAlpha))
+        let activeBorder = dark ? Color.white.opacity(0.20) : Color.black.opacity(0.06)
         return HStack(spacing: 4) {
             ForEach(RankTab.allCases) { tab in
                 let active = (rankTab == tab)
@@ -424,7 +429,11 @@ struct DpiStatsView: View {
                             if active {
                                 Capsule()
                                     .fill(activeFill)
-                                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.25 : 0.06), radius: 2, y: 1)
+                                    .overlay {
+                                        Capsule()
+                                            .strokeBorder(activeBorder, lineWidth: 0.6)
+                                    }
+                                    .shadow(color: (!dark && !store.isOn) ? Color.black.opacity(0.06) : .clear, radius: 2, y: 1)
                             }
                         }
                         .contentShape(Capsule())
@@ -475,6 +484,7 @@ struct DpiStatsView: View {
 
     private var topShareBar: some View {
         let palette: [Color] = [.blue, .indigo, .teal, .purple, .orange]
+        let restColor = Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.16)
         let total = max(state.totalBytes, state.apps.reduce(0) { $0 + $1.total }, 1)
         let topFive = Array(state.apps.prefix(5))
         let topSum = topFive.reduce(0) { $0 + $1.total }
@@ -508,7 +518,7 @@ struct DpiStatsView: View {
                     let rect = CGRect(x: cursor, y: 0, width: max(2, width - cursor), height: height)
                     context.fill(
                         Path(roundedRect: rect, cornerRadius: 2),
-                        with: .color(Color(.systemGray4))
+                        with: .color(restColor)
                     )
                 }
             }
@@ -538,7 +548,7 @@ struct DpiStatsView: View {
                     let pct = (rest / total) * 100
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(Color(.systemGray4))
+                            .fill(restColor)
                             .frame(width: 6, height: 6)
                         Text("其余应用")
                             .font(.system(size: 11))

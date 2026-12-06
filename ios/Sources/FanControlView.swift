@@ -242,7 +242,7 @@ struct FanControlView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
-        .background(Color(.secondarySystemFill), in: Capsule())
+        .background(Color.primary.opacity(0.09), in: Capsule())
     }
 
     // MARK: - 控制方式（接管 + 模式）
@@ -349,7 +349,7 @@ struct FanControlView: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
-                        .background(Color(.secondarySystemFill), in: Capsule())
+                        .background(Color.primary.opacity(0.09), in: Capsule())
                     } else {
                         HStack(spacing: 4) {
                             Circle()
@@ -362,7 +362,7 @@ struct FanControlView: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
-                        .background(Color(.secondarySystemFill), in: Capsule())
+                        .background(Color.primary.opacity(0.09), in: Capsule())
                     }
                 }
 
@@ -541,7 +541,7 @@ struct FanControlView: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
-                        .background(Color(.secondarySystemFill), in: Capsule())
+                        .background(Color.primary.opacity(0.09), in: Capsule())
                     }
                 }
 
