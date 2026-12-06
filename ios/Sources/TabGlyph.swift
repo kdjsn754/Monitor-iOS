@@ -57,42 +57,48 @@ enum TabGlyphImage {
             let glyph = designPath(kind, filled: filled)
             cg.addPath(glyph.outline.cgPath)
             if filled {
-                // even-odd：齿轮的中心孔是「挖」出来的，不是叠一个白圆
-                // （深色模式下叠白色会穿帮）。
+                // even-odd：外轮廓填充底色，具体内部镂空按图层决定是否额外描外边或用 clear 挖空。
                 cg.setFillColor(UIColor.black.cgColor)
                 cg.fillPath(using: .evenOdd)
 
-                // 实心态必须沿同一条路径再描一遍 1.7（v3.3.6）：
-                // 空心是「描边」，笔画有一半涨在轮廓外面（0.85）；实心只填不描，
-                // 外形就比空心小一圈。四枚图标在 24pt 画布里差 7~8%
-                // （实心跨度 20.8~21.0，空心 22.5~22.7），切换标签时看着
-                // 就是「选中之后图标变小了」（用户 2026-11-23 反馈）。
-                //
-                // **这笔描边必须排在擦除之前（v3.4.4）**。以前它排在擦除之后，
-                // 于是球边缘 0.85 的宽度被重新涂黑，正好盖住经纬线伸到边缘的那一段：
-                // 网络图标选中后四个方向的白色端点全被削平，看着像「内部白色的四角
-                // 不完整」（用户 2026-11-27 截图指出）。挪到前面之后白线能一直通到
-                // 球边，四个断口补齐，粗细和位置都不用动。
-                cg.addPath(glyph.outline.cgPath)
-                cg.setStrokeColor(UIColor.black.cgColor)
-                cg.setLineWidth(1.7)
-                cg.setLineCap(.round)
-                cg.setLineJoin(.round)
-                cg.strokePath()
+                // 实心态外轮廓默认再描一遍 1.7pt（v3.3.6），仅补偿对外尺寸（+0.85pt），
+                // 使选中态与空心态外接尺寸完全对齐。概览等由多块各自留隙的图标可跳过外描边，
+                // 改用增大单块尺寸把空隙让出来（v3.8.15）。
+                if glyph.strokeOutlineInFilled {
+                    cg.addPath(glyph.outline.cgPath)
+                    cg.setStrokeColor(UIColor.black.cgColor)
+                    cg.setLineWidth(1.7)
+                    cg.setLineCap(.round)
+                    cg.setLineJoin(.round)
+                    cg.strokePath()
+                }
+
+                // 实心挖孔（如齿轮中心孔）：直接用 clear 填孔，不走描边吃掉孔径。
+                if let hole = glyph.holeCut {
+                    cg.setBlendMode(.clear)
+                    cg.addPath(hole.cgPath)
+                    cg.fillPath()
+                    cg.setBlendMode(.normal)
+                }
 
                 if let cut = glyph.cut {
-                    // 对勾不走 even-odd：它的带状轮廓在拐角处会自交，
-                    // even-odd 把重叠区少数一次，就在钩尖下漏出那一小块
-                    // （用户 2026-11-03 在底栏看到的「多一点点」）。
-                    // 改成直接擦：沿折线用 clear 描一遍，按 alpha 擦除，
-                    // 自交与否都不影响结果。
+                    // 对勾/地球经纬线擦除（v3.8.15）：支持在实心外边界内裁剪，
+                    // 既让内部线条通达边缘，又绝不啃出外部缺口。
+                    if let clipPath = glyph.clipCutToFilledBounds {
+                        cg.saveGState()
+                        cg.addPath(clipPath.cgPath)
+                        cg.clip()
+                    }
                     cg.setBlendMode(.clear)
-                    cg.setLineWidth(2.1)
+                    cg.setLineWidth(glyph.cutLineWidth)
                     cg.setLineCap(.round)
                     cg.setLineJoin(.round)
                     cg.addPath(cut.cgPath)
                     cg.strokePath()
                     cg.setBlendMode(.normal)
+                    if glyph.clipCutToFilledBounds != nil {
+                        cg.restoreGState()
+                    }
                 }
             } else {
                 cg.setStrokeColor(UIColor.black.cgColor)
@@ -116,44 +122,80 @@ enum TabGlyphImage {
 
     // MARK: - 路径（与 backup-tabbar-b87 的 TabGlyph 同一套，只是去掉了缩放变换）
 
-    /// 一张图的三层：外形、实心态要挖掉的笔画、空心态额外描的笔画。
+    /// 一张图的三层：外形、实心态要挖掉的笔画/孔洞、空心态额外描的笔画。
     private struct GlyphPaths {
         let outline: Path
-        var cut: Path?
-        var ink: Path?
+        var cut: Path? = nil
+        var ink: Path? = nil
+        var strokeOutlineInFilled: Bool = true
+        var holeCut: Path? = nil
+        var cutLineWidth: CGFloat = 2.1
+        var clipCutToFilledBounds: Path? = nil
     }
 
     /// 24 单位设计框下的原始路径。旧 View 里按显示尺寸缩放，这里固定 24pt 一次画死。
-    ///
-    /// `outline` 是外形（实心时整片填、空心时描边），`cut` 是实心态要擦掉的笔画
-    /// （盾牌里的对勾、球上的经纬圈），`ink` 是空心态要额外描的笔画（目前只有代理的对勾）。
     private static func designPath(_ kind: TabGlyphKind, filled: Bool) -> GlyphPaths {
         switch kind {
         case .overview:
-            return GlyphPaths(outline: overviewPath())
-        case .proxy:
-            // 选中：实心盾 + 挖空的对勾；未选中：空盾 + 实心对勾。
+            // 空心态外接 (9.3 + 2.4 + 9.3 + 1.7) = 22.7；实心态用 10.1 块 + 2.5 缝隙 + 不外描，
+            // 总包络同为 22.7，但中间白色十字缝从 0.7pt 扩宽到 2.5pt（v3.8.15）。
             return filled
-                ? GlyphPaths(outline: proxyPath(), cut: proxyCheckStroke())
+                ? GlyphPaths(outline: overviewFilledPath(), strokeOutlineInFilled: false)
+                : GlyphPaths(outline: overviewPath())
+        case .proxy:
+            // 选中：实心盾 + 舒展加粗的挖空对勾；未选中：空盾 + 实心对勾。
+            return filled
+                ? GlyphPaths(outline: proxyPath(), cut: proxyFilledCheckStroke(), cutLineWidth: 2.35)
                 : GlyphPaths(outline: proxyPath(), ink: proxyCheckStroke())
         case .network:
-            // 球不能三条子路径一起填：even-odd 会把圈内的区域挖成条带。
-            // 实心版只填外圆，两条圈交给 `cut` 擦出来（和盾牌的对勾同一招）。
+            // 实心球：外圆填+描达 20.9pt，经纬线在球内裁剪擦除，通达球缘且内部镂空更清晰（v3.8.15）。
             return filled
-                ? GlyphPaths(outline: globeDisc(), cut: globeWire(inset: 1.1))
+                ? GlyphPaths(
+                    outline: globeDisc(),
+                    cut: globeFilledWire(),
+                    cutLineWidth: 2.15,
+                    clipCutToFilledBounds: globeFilledClip()
+                )
                 : GlyphPaths(outline: networkPath())
         case .settings:
-            return GlyphPaths(outline: settingsPath())
+            if filled {
+                // 只对外齿轮填+描，中心孔用 clear 实心挖空，直径扩展到 8.7pt（v3.8.15）。
+                return GlyphPaths(outline: settingsOuterPath(), holeCut: settingsHolePath(radius: 4.35))
+            }
+            var p = settingsOuterPath()
+            p.addPath(settingsHolePath(radius: 3.9))
+            return GlyphPaths(outline: p)
         }
     }
 
-    /// 概览：2×2 圆角方块。
+    /// 概览（空心）：2×2 圆角方块。
     private static func overviewPath() -> Path {
         var p = Path()
         let side: CGFloat = 9.3
         let gap: CGFloat = 2.4
         let pitch = side + gap
         let corner: CGFloat = 2.7
+        for sx in [-1, 1] {
+            for sy in [-1, 1] {
+                let cx = 12 + CGFloat(sx) * pitch / 2
+                let cy = 12 + CGFloat(sy) * pitch / 2
+                p.addRoundedRect(
+                    in: CGRect(x: cx - side / 2, y: cy - side / 2, width: side, height: side),
+                    cornerSize: CGSize(width: corner, height: corner),
+                    style: .continuous
+                )
+            }
+        }
+        return p
+    }
+
+    /// 概览（实心）：总外接与空心态同为 22.7×22.7，但中间十字空隙扩至 2.5pt。
+    private static func overviewFilledPath() -> Path {
+        var p = Path()
+        let side: CGFloat = 10.1
+        let gap: CGFloat = 2.5
+        let pitch = side + gap
+        let corner: CGFloat = 2.9
         for sx in [-1, 1] {
             for sy in [-1, 1] {
                 let cx = 12 + CGFloat(sx) * pitch / 2
@@ -198,10 +240,7 @@ enum TabGlyphImage {
         return p
     }
 
-    /// 实心盾里那枚对勾的中线（2.1 宽、圆头圆角）。
-    ///
-    /// 只给折线，不带宽度——宽度交给 `render` 描边时给，擦除才不会
-    /// 因为「带状轮廓自交」而多出一块。
+    /// 空心盾里的对勾（2.1 宽）。
     private static func proxyCheckStroke() -> Path {
         var check = Path()
         check.move(to: CGPoint(x: 8.80, y: 11.25))
@@ -210,8 +249,17 @@ enum TabGlyphImage {
         return check
     }
 
-    /// 设置：8 齿齿轮，中间一个圆孔。
-    private static func settingsPath() -> Path {
+    /// 实心盾里舒展扩大的挖空对勾（2.35 宽），避免选中后中心镂空缩成一团。
+    private static func proxyFilledCheckStroke() -> Path {
+        var check = Path()
+        check.move(to: CGPoint(x: 7.70, y: 11.65))
+        check.addLine(to: CGPoint(x: 10.75, y: 14.70))
+        check.addLine(to: CGPoint(x: 16.55, y: 8.65))
+        return check
+    }
+
+    /// 设置：8 齿齿轮外轮廓。
+    private static func settingsOuterPath() -> Path {
         var p = Path()
         let teeth = 8
         let step: CGFloat = 360 / 8
@@ -219,7 +267,6 @@ enum TabGlyphImage {
         let rRoot: CGFloat = 7.9
         let head: CGFloat = 11.5   // 齿顶半角
         let base: CGFloat = 17.5   // 齿根半角
-        let hole: CGFloat = 3.9
 
         for i in 0..<teeth {
             let a = CGFloat(i) * step - 90
@@ -233,15 +280,18 @@ enum TabGlyphImage {
                 p.addLine(to: pts[0])
             }
             for q in pts.dropFirst() { p.addLine(to: q) }
-            // 谷底：沿齿根圆走到下一个齿（最后一个齿也要走，否则收尾处会缺一小段弧、
-            // 变成一条直弦，在齿根上留个平角）
+            // 谷底：沿齿根圆走到下一个齿
             addArc(&p, center: CGPoint(x: 12, y: 12), radius: rRoot,
                    from: a + base, to: a + step - base, moveFirst: false, steps: 8)
         }
         p.closeSubpath()
+        return p
+    }
 
-        // 中心孔：单独一条子路径，实心时靠 even-odd 挖空，空心时被描成一圈
-        p.addEllipse(in: CGRect(x: 12 - hole, y: 12 - hole, width: hole * 2, height: hole * 2))
+    /// 设置齿轮中心圆孔路径。
+    private static func settingsHolePath(radius: CGFloat) -> Path {
+        var p = Path()
+        p.addEllipse(in: CGRect(x: 12 - radius, y: 12 - radius, width: radius * 2, height: radius * 2))
         return p
     }
 
@@ -266,14 +316,18 @@ enum TabGlyphImage {
         return p
     }
 
-    /// 实心球上要擦掉的两条圈（经圈 + 纬圈）。
-    ///
-    /// `inset` 是给实心态用的：擦除笔画有宽度，圈如果正好落在外圆上，
-    /// 擦出来的亮线会把球边缘啃掉四个口子。往里收半个笔画宽就干净了。
-    private static func globeWire(inset: CGFloat = 0) -> Path {
+    /// 实心球裁剪外边界：外圆 `2.4..21.6` 加 `1.7pt` 描边后外缘落在 `1.55..22.45`。
+    private static func globeFilledClip() -> Path {
         var p = Path()
-        p.addEllipse(in: meridianRect().insetBy(dx: inset, dy: inset))
-        p.addEllipse(in: latitudeRect().insetBy(dx: inset, dy: inset))
+        p.addEllipse(in: CGRect(x: 1.55, y: 1.55, width: 20.9, height: 20.9))
+        return p
+    }
+
+    /// 实心球上宽阔的经纬线（在 `globeFilledClip` 内裁剪擦除，通达球边且内部镂空宽阔清晰）。
+    private static func globeFilledWire() -> Path {
+        var p = Path()
+        p.addEllipse(in: CGRect(x: 12 - 4.9, y: 2.2, width: 9.8, height: 19.6))
+        p.addEllipse(in: CGRect(x: 2.2, y: 12 - 4.6, width: 19.6, height: 9.2))
         return p
     }
 

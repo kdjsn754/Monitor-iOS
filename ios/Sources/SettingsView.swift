@@ -17,6 +17,8 @@ struct SettingsView: View {
     @State private var showPanelChoice = false
     /// 切换连接的半屏选择器（自绘，不再用系统的列表/菜单）。
     @State private var showSwitcher = false
+    /// v3.8.15：打开内置网页后台时是否自动填入当前连接凭据（默认开启并持久化）。
+    @AppStorage("webPanelAutoLogin") private var autoFillWebLogin = true
     // 背景卡的选图 / 裁切 / 透明度状态全在 `BackgroundCard` 自己身上：
     // 那一块会弹系统相册选择器，不能跟着本页的刷新一起重建（见文件末尾它的注释）。
 
@@ -151,6 +153,7 @@ struct SettingsView: View {
                     WebPanelChoiceOverlay(
                         routerName: routerTitle,
                         profile: profile,
+                        autoFillCredentials: $autoFillWebLogin,
                         onSelect: { kind in openWebPanel(kind) },
                         onEditPorts: {
                             showPanelChoice = false
@@ -175,8 +178,8 @@ struct SettingsView: View {
         webPanelTarget = PanelTarget(
             url: url,
             title: kind.title,
-            autoLoginUser: model.currentProfile?.user,
-            autoLoginPassword: model.currentPassword
+            autoLoginUser: autoFillWebLogin ? model.currentProfile?.user : nil,
+            autoLoginPassword: autoFillWebLogin ? model.currentPassword : nil
         )
     }
 
@@ -676,16 +679,17 @@ struct SettingsView: View {
 
     private func infoRow(_ title: String, _ value: String,
                          color: Color = .secondary) -> some View {
-        HStack {
+        HStack(spacing: 12) {
             Text(title)
                 .font(.system(size: 14.5))
-            Spacer(minLength: 8)
+                .fixedSize(horizontal: true, vertical: false)
             Text(value)
                 .font(.system(size: 14.5))
                 .foregroundStyle(color)
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -769,6 +773,7 @@ private struct WebPanelChoiceOverlay: View {
     @Environment(\.colorScheme) private var scheme
     let routerName: String
     let profile: RouterProfile
+    @Binding var autoFillCredentials: Bool
     let onSelect: (RouterWebKind) -> Void
     let onEditPorts: () -> Void
     let onDismiss: () -> Void
@@ -787,6 +792,10 @@ private struct WebPanelChoiceOverlay: View {
                     choiceTile(kind: .official)
                     choiceTile(kind: .luci)
                 }
+
+                CardRule()
+
+                autoFillRow
 
                 CardRule()
 
@@ -924,16 +933,43 @@ private struct WebPanelChoiceOverlay: View {
         .buttonStyle(PanelChoiceTileStyle())
     }
 
-    private var footerBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 5) {
+    private var autoFillRow: some View {
+        let iconTint = autoFillCredentials ? Color.blue : Color.secondary
+        return HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(iconTint.opacity(0.12))
                 Image(systemName: "key.fill")
-                    .font(.system(size: 10))
-                Text("自动填充当前连接凭据")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(iconTint)
+            }
+            .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text("自动填充凭据")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                Text(autoFillCredentials ? "打开网页时自动填入当前密码" : "需在网页内手动输入密码")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .foregroundStyle(.secondary)
+
+            Spacer(minLength: 6)
+
+            Toggle("", isOn: $autoFillCredentials)
+                .labelsHidden()
+                .blueSwitch()
+        }
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 8) {
+            Text(verbatim: "官方 :\(profile.officialPortValue) · LuCI :\(profile.webPortValue)")
+                .font(.system(size: 11.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
 
             Spacer(minLength: 8)
 

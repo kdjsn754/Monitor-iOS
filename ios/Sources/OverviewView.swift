@@ -163,6 +163,7 @@ struct OverviewView: View {
                     Text("↑ \(formatBytes(model.stats.sessionUpload))")
                 }
                 .font(.system(size: 11))
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
             } placeholder: {
                 HStack {
@@ -765,86 +766,250 @@ struct InfoRow: View {
     var color: Color = .primary
 
     var body: some View {
-        HStack {
+        HStack(spacing: 12) {
             Text(label)
                 .font(UI.row())
                 .foregroundStyle(.secondary)
-            Spacer()
+                .fixedSize(horizontal: true, vertical: false)
             Text(value)
                 .font(UI.row())
+                .monospacedDigit()
                 .foregroundStyle(color)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.vertical, 9)
     }
 }
 
-/// 速度曲线。
+/// 速度曲线（v3.8.15 重构）。
 ///
-/// 以前用 Swift Charts：每 2 秒数据一变，整套图表场景图（坐标轴、标度、图例、
-/// 动画事务）都要重建一次，是概览页最贵的一块，也是「点一下概览就发热」的主因。
-/// 换成一个 Canvas 路径之后只画两条折线 + 一块渐变，成本跟点数线性相关。
+/// 保持纯 `Canvas` + `.drawingGroup()` 低耗电特性（不引入 Swift Charts）：
+/// - 纵轴采用 1024 进制整洁档位上限 + 4 KB/s 底噪下限，避免小波动导致缩放剧烈抖动；
+/// - 曲线采用 Fritsch-Carlson 单调三次埃尔米特样条插值，顺滑且绝不过冲穿底或越顶；
+/// - 刻度与等待文案留在 `Canvas` 外部 `ZStack`，避免 `.drawingGroup()` 糊字。
 private struct SpeedSparkline: View {
     let points: [HistoryPoint]
+    @Environment(\.colorScheme) private var colorScheme
 
-    /// 峰值只跟数据有关。v2.2.0 从 draw 闭包里提到外面：闭包里算就是
-    /// 「每次重绘都做一遍 O(n)」，提到 body 里则跟着数据走（2 秒一次）。
-    private var peak: Double {
-        max(points.map { max($0.download, $0.upload) }.max() ?? 0, 1)
+    private let chartHeight: CGFloat = 104
+    private let topInset: CGFloat = 10
+    private let bottomInset: CGFloat = 8
+    private let rightInset: CGFloat = 6
+
+    /// 计算整洁的纵轴上限：留约 15% 顶部缓冲，底噪下限 4 KB/s，按 1024 进制档位向上取整。
+    private var scaleCeiling: Double {
+        let rawMax = points.map { max($0.download, $0.upload) }.max() ?? 0
+        let target = max(rawMax * 1.15, 4096.0)
+        let steps: [Double] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1024]
+        var unitBase = 1024.0
+        for _ in 0..<5 {
+            for factor in steps {
+                let candidate = factor * unitBase
+                if candidate >= target {
+                    return candidate
+                }
+            }
+            unitBase *= 1024.0
+        }
+        return target
     }
 
     var body: some View {
-        let peak = self.peak
-        return Canvas { context, size in
-            guard size.width > 1, size.height > 1 else { return }
-            guard points.count > 1 else {
-                // 刚连上还没攒够两个点：画一条淡基线，卡片高度不会跳。
-                var baseline = Path()
-                baseline.move(to: CGPoint(x: 0, y: size.height - 1))
-                baseline.addLine(to: CGPoint(x: size.width, y: size.height - 1))
-                context.stroke(baseline, with: .color(Color(.separator).opacity(0.5)),
-                               style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                return
-            }
+        let ceiling = scaleCeiling
+        let hasSeries = points.count >= 2
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let plotHeight = chartHeight - topInset - bottomInset
 
-            // 两条线共用一个峰值，上下行的高低关系才看得出来（peak 在 body 里算好传进来）。
-            let stepX = size.width / CGFloat(points.count - 1)
-            let height = size.height - 2
+        ZStack(alignment: .topLeading) {
+            Canvas { context, size in
+                guard size.width > 1, size.height > 1 else { return }
+                let usableHeight = max(1, size.height - topInset - bottomInset)
+                let bottomY = size.height - bottomInset
+                let midY = topInset + usableHeight * 0.5
+                let gridColor = Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07)
 
-            func path(_ value: (HistoryPoint) -> Double) -> Path {
-                var path = Path()
-                for (index, point) in points.enumerated() {
-                    let ratio = max(0, min(1, value(point) / peak))
-                    let point2D = CGPoint(x: CGFloat(index) * stepX,
-                                          y: size.height - 1 - CGFloat(ratio) * height)
-                    if index == 0 { path.move(to: point2D) } else { path.addLine(to: point2D) }
+                // 三条参考线：顶线 / 中线（虚线）/ 底线
+                for (index, yPos) in [topInset, midY, bottomY].enumerated() {
+                    var ref = Path()
+                    ref.move(to: CGPoint(x: 0, y: yPos))
+                    ref.addLine(to: CGPoint(x: size.width, y: yPos))
+                    let style = index == 2
+                        ? StrokeStyle(lineWidth: 0.6)
+                        : StrokeStyle(lineWidth: 0.6, dash: [3, 3])
+                    context.stroke(ref, with: .color(gridColor), style: style)
                 }
-                return path
+
+                guard hasSeries else { return }
+
+                let plotWidth = max(1, size.width - rightInset)
+                let slots = max(points.count - 1, 12)
+
+                func coords(_ extract: (HistoryPoint) -> Double) -> [CGPoint] {
+                    points.enumerated().map { idx, pt in
+                        let slotIdx = slots - (points.count - 1 - idx)
+                        let x = CGFloat(slotIdx) / CGFloat(slots) * plotWidth
+                        let ratio = max(0, min(1, extract(pt) / ceiling))
+                        let y = bottomY - CGFloat(ratio) * usableHeight
+                        return CGPoint(x: x, y: y)
+                    }
+                }
+
+                let downloadPts = coords { $0.download }
+                let uploadPts = coords { $0.upload }
+                let downloadPath = Self.monotoneSmoothPath(points: downloadPts)
+                let uploadPath = Self.monotoneSmoothPath(points: uploadPts)
+
+                // 下载填充：三段柔和垂直渐变
+                if let first = downloadPts.first, let last = downloadPts.last {
+                    var dlArea = downloadPath
+                    dlArea.addLine(to: CGPoint(x: last.x, y: bottomY))
+                    dlArea.addLine(to: CGPoint(x: first.x, y: bottomY))
+                    dlArea.closeSubpath()
+                    let topAlpha = colorScheme == .dark ? 0.26 : 0.20
+                    context.fill(dlArea, with: .linearGradient(
+                        Gradient(stops: [
+                            .init(color: Color.blue.opacity(topAlpha), location: 0),
+                            .init(color: Color.blue.opacity(0.07), location: 0.55),
+                            .init(color: Color.blue.opacity(0), location: 1)
+                        ]),
+                        startPoint: CGPoint(x: 0, y: topInset),
+                        endPoint: CGPoint(x: 0, y: bottomY)
+                    ))
+                }
+
+                // 上传填充：克制双段渐变
+                if let first = uploadPts.first, let last = uploadPts.last {
+                    var ulArea = uploadPath
+                    ulArea.addLine(to: CGPoint(x: last.x, y: bottomY))
+                    ulArea.addLine(to: CGPoint(x: first.x, y: bottomY))
+                    ulArea.closeSubpath()
+                    let ulAlpha = colorScheme == .dark ? 0.15 : 0.11
+                    context.fill(ulArea, with: .linearGradient(
+                        Gradient(colors: [Color.purple.opacity(ulAlpha), Color.purple.opacity(0)]),
+                        startPoint: CGPoint(x: 0, y: topInset),
+                        endPoint: CGPoint(x: 0, y: bottomY)
+                    ))
+                }
+
+                context.stroke(
+                    downloadPath,
+                    with: .color(Color.blue),
+                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
+                )
+                context.stroke(
+                    uploadPath,
+                    with: .color(Color.purple),
+                    style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+                )
+
+                // 右端最新采样点的外晕圈 + 实心亮点
+                for (ptOpt, dotColor) in [(uploadPts.last, Color.purple), (downloadPts.last, Color.blue)] {
+                    guard let pt = ptOpt else { continue }
+                    let haloRect = CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11)
+                    context.fill(Path(ellipseIn: haloRect), with: .color(dotColor.opacity(0.22)))
+                    let dotRect = CGRect(x: pt.x - 2.75, y: pt.y - 2.75, width: 5.5, height: 5.5)
+                    context.fill(Path(ellipseIn: dotRect), with: .color(dotColor))
+                    let coreRect = CGRect(x: pt.x - 1.0, y: pt.y - 1.0, width: 2.0, height: 2.0)
+                    context.fill(Path(ellipseIn: coreRect), with: .color(Color.white.opacity(0.65)))
+                }
             }
+            .drawingGroup()
 
-            let downloadPath = path { $0.download }
-            var area = downloadPath
-            area.addLine(to: CGPoint(x: size.width, y: size.height))
-            area.addLine(to: CGPoint(x: 0, y: size.height))
-            area.closeSubpath()
-            context.fill(area, with: .linearGradient(
-                Gradient(colors: [Color.blue.opacity(0.20), Color.blue.opacity(0)]),
-                startPoint: .zero,
-                endPoint: CGPoint(x: 0, y: size.height)
-            ))
-
-            let line = StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
-            context.stroke(downloadPath, with: .color(.blue), style: line)
-            context.stroke(path { $0.upload }, with: .color(.purple), style: line)
+            if hasSeries {
+                Group {
+                    Text(formatSpeed(ceiling))
+                        .padding(.top, 2)
+                    Text(formatSpeed(ceiling / 2))
+                        .padding(.top, max(topInset + plotHeight * 0.5 - 12, 16))
+                }
+                .font(.system(size: 9.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(Color.secondary.opacity(0.75))
+                .padding(.leading, 8)
+                .allowsHitTesting(false)
+            } else {
+                Text("等待速率采样…")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+            }
         }
-        .frame(height: 76)
-        // v2.2.0：Canvas 是立即模式——SwiftUI 每次失效都重跑整段 draw 闭包，
-        // 滚动时 Content 位移也算失效，于是每帧都在重算两条折线 + 一块渐变。
-        // drawingGroup() 把它压成一个 Metal 离屏图层，滚动时只做位移合成。
-        // 这里没有文字，不会糊字；点数只有几十个，离屏开销可以忽略。
-        .drawingGroup()
+        .frame(height: chartHeight)
+        .background {
+            shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.025))
+        }
+        .overlay {
+            shape.strokeBorder(
+                Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                lineWidth: 0.5
+            )
+        }
+        .clipShape(shape)
         .accessibilityHidden(true)
+    }
+
+    /// Fritsch-Carlson 单调三次埃尔米特样条，确保严格过采样点且无过冲。
+    private static func monotoneSmoothPath(points: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        let n = points.count
+        if n == 2 {
+            path.addLine(to: points[1])
+            return path
+        }
+        guard n > 2 else { return path }
+
+        var dx = [CGFloat](repeating: 0, count: n - 1)
+        var d = [CGFloat](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            let deltaX = points[i + 1].x - points[i].x
+            dx[i] = deltaX
+            d[i] = abs(deltaX) > 1e-6 ? (points[i + 1].y - points[i].y) / deltaX : 0
+        }
+
+        var m = [CGFloat](repeating: 0, count: n)
+        m[0] = d[0]
+        m[n - 1] = d[n - 2]
+        for i in 1..<(n - 1) {
+            if d[i - 1] * d[i] <= 0 {
+                m[i] = 0
+            } else {
+                m[i] = (d[i - 1] + d[i]) * 0.5
+            }
+        }
+
+        for i in 0..<(n - 1) {
+            if abs(d[i]) < 1e-9 {
+                m[i] = 0
+                m[i + 1] = 0
+            } else {
+                let alpha = m[i] / d[i]
+                let beta = m[i + 1] / d[i]
+                let r = hypot(alpha, beta)
+                if r > 3 {
+                    let tau = 3.0 / r
+                    m[i] = tau * alpha * d[i]
+                    m[i + 1] = tau * beta * d[i]
+                }
+            }
+        }
+
+        for i in 0..<(n - 1) {
+            let h = dx[i]
+            if abs(h) < 1e-6 {
+                path.addLine(to: points[i + 1])
+                continue
+            }
+            let third = h / 3.0
+            let c1 = CGPoint(x: points[i].x + third, y: points[i].y + m[i] * third)
+            let c2 = CGPoint(x: points[i + 1].x - third, y: points[i + 1].y - m[i + 1] * third)
+            path.addCurve(to: points[i + 1], control1: c1, control2: c2)
+        }
+        return path
     }
 }
 
