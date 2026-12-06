@@ -82,13 +82,7 @@ enum TabGlyphImage {
                 }
 
                 if let cut = glyph.cut {
-                    // 对勾/地球经纬线擦除（v3.8.15）：支持在实心外边界内裁剪，
-                    // 既让内部线条通达边缘，又绝不啃出外部缺口。
-                    if let clipPath = glyph.clipCutToFilledBounds {
-                        cg.saveGState()
-                        cg.addPath(clipPath.cgPath)
-                        cg.clip()
-                    }
+                    // 对勾不走 even-odd：沿折线用 clear 描一遍，按 alpha 擦除，自交与否都不影响结果。
                     cg.setBlendMode(.clear)
                     cg.setLineWidth(glyph.cutLineWidth)
                     cg.setLineCap(.round)
@@ -96,9 +90,6 @@ enum TabGlyphImage {
                     cg.addPath(cut.cgPath)
                     cg.strokePath()
                     cg.setBlendMode(.normal)
-                    if glyph.clipCutToFilledBounds != nil {
-                        cg.restoreGState()
-                    }
                 }
             } else {
                 cg.setStrokeColor(UIColor.black.cgColor)
@@ -130,7 +121,6 @@ enum TabGlyphImage {
         var strokeOutlineInFilled: Bool = true
         var holeCut: Path? = nil
         var cutLineWidth: CGFloat = 2.1
-        var clipCutToFilledBounds: Path? = nil
     }
 
     /// 24 单位设计框下的原始路径。旧 View 里按显示尺寸缩放，这里固定 24pt 一次画死。
@@ -148,14 +138,10 @@ enum TabGlyphImage {
                 ? GlyphPaths(outline: proxyPath(), cut: proxyFilledCheckStroke(), cutLineWidth: 2.35)
                 : GlyphPaths(outline: proxyPath(), ink: proxyCheckStroke())
         case .network:
-            // 实心球：外圆填+描达 20.9pt，经纬线在球内裁剪擦除，通达球缘且内部镂空更清晰（v3.8.15）。
+            // 球不能三条子路径一起填：even-odd 会把圈内的区域挖成条带。
+            // 实心版只填外圆，两条圈交给 `cut` 擦出来（和盾牌的对勾同一招）。
             return filled
-                ? GlyphPaths(
-                    outline: globeDisc(),
-                    cut: globeFilledWire(),
-                    cutLineWidth: 2.15,
-                    clipCutToFilledBounds: globeFilledClip()
-                )
+                ? GlyphPaths(outline: globeDisc(), cut: globeWire(inset: 1.1))
                 : GlyphPaths(outline: networkPath())
         case .settings:
             if filled {
@@ -316,18 +302,14 @@ enum TabGlyphImage {
         return p
     }
 
-    /// 实心球裁剪外边界：外圆 `2.4..21.6` 加 `1.7pt` 描边后外缘落在 `1.55..22.45`。
-    private static func globeFilledClip() -> Path {
+    /// 实心球上要擦掉的两条圈（经圈 + 纬圈）。
+    ///
+    /// `inset` 是给实心态用的：擦除笔画有宽度，圈如果正好落在外圆上，
+    /// 擦出来的亮线会把球边缘啃掉四个口子。往里收半个笔画宽就干净了。
+    private static func globeWire(inset: CGFloat = 0) -> Path {
         var p = Path()
-        p.addEllipse(in: CGRect(x: 1.55, y: 1.55, width: 20.9, height: 20.9))
-        return p
-    }
-
-    /// 实心球上宽阔的经纬线（在 `globeFilledClip` 内裁剪擦除，通达球边且内部镂空宽阔清晰）。
-    private static func globeFilledWire() -> Path {
-        var p = Path()
-        p.addEllipse(in: CGRect(x: 12 - 4.9, y: 2.2, width: 9.8, height: 19.6))
-        p.addEllipse(in: CGRect(x: 2.2, y: 12 - 4.6, width: 19.6, height: 9.2))
+        p.addEllipse(in: meridianRect().insetBy(dx: inset, dy: inset))
+        p.addEllipse(in: latitudeRect().insetBy(dx: inset, dy: inset))
         return p
     }
 

@@ -783,171 +783,78 @@ struct InfoRow: View {
     }
 }
 
-/// 速度曲线（v3.8.15 重构）。
+/// 速度曲线（v3.8.16：还原原版无框 76pt 简洁外观，保留折线平滑与柔和防跳缩放）。
 ///
-/// 保持纯 `Canvas` + `.drawingGroup()` 低耗电特性（不引入 Swift Charts）：
-/// - 纵轴采用 1024 进制整洁档位上限 + 4 KB/s 底噪下限，避免小波动导致缩放剧烈抖动；
-/// - 曲线采用 Fritsch-Carlson 单调三次埃尔米特样条插值，顺滑且绝不过冲穿底或越顶；
-/// - 刻度与等待文案留在 `Canvas` 外部 `ZStack`，避免 `.drawingGroup()` 糊字。
+/// 保持纯 `Canvas` + `.drawingGroup()`，避免 Swift Charts 每 2 秒重排场景图导致发热；
+/// 使用 Fritsch-Carlson 单调三次样条替代生硬直线折角，并用 1 KB/s 底噪下限与 12% 顶留白防抖。
 private struct SpeedSparkline: View {
     let points: [HistoryPoint]
     @Environment(\.colorScheme) private var colorScheme
 
-    private let chartHeight: CGFloat = 104
-    private let topInset: CGFloat = 10
-    private let bottomInset: CGFloat = 8
-    private let rightInset: CGFloat = 6
-
-    /// 计算整洁的纵轴上限：留约 15% 顶部缓冲，底噪下限 4 KB/s，按 1024 进制档位向上取整。
-    private var scaleCeiling: Double {
+    private var peak: Double {
         let rawMax = points.map { max($0.download, $0.upload) }.max() ?? 0
-        let target = max(rawMax * 1.15, 4096.0)
-        let steps: [Double] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1024]
-        var unitBase = 1024.0
-        for _ in 0..<5 {
-            for factor in steps {
-                let candidate = factor * unitBase
-                if candidate >= target {
-                    return candidate
-                }
-            }
-            unitBase *= 1024.0
-        }
-        return target
+        return max(rawMax * 1.12, 1024.0)
     }
 
     var body: some View {
-        let ceiling = scaleCeiling
-        let hasSeries = points.count >= 2
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let plotHeight = chartHeight - topInset - bottomInset
+        let peak = self.peak
+        let isDark = colorScheme == .dark
+        return Canvas { context, size in
+            guard size.width > 1, size.height > 1 else { return }
+            guard points.count > 1 else {
+                var baseline = Path()
+                baseline.move(to: CGPoint(x: 0, y: size.height - 1))
+                baseline.addLine(to: CGPoint(x: size.width, y: size.height - 1))
+                context.stroke(baseline, with: .color(Color(.separator).opacity(0.5)),
+                               style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                return
+            }
 
-        ZStack(alignment: .topLeading) {
-            Canvas { context, size in
-                guard size.width > 1, size.height > 1 else { return }
-                let usableHeight = max(1, size.height - topInset - bottomInset)
-                let bottomY = size.height - bottomInset
-                let midY = topInset + usableHeight * 0.5
-                let gridColor = Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07)
+            let stepX = size.width / CGFloat(points.count - 1)
+            let topInset: CGFloat = 3
+            let bottomInset: CGFloat = 1.5
+            let usableHeight = max(1, size.height - topInset - bottomInset)
+            let bottomY = size.height - bottomInset
 
-                // 三条参考线：顶线 / 中线（虚线）/ 底线
-                for (index, yPos) in [topInset, midY, bottomY].enumerated() {
-                    var ref = Path()
-                    ref.move(to: CGPoint(x: 0, y: yPos))
-                    ref.addLine(to: CGPoint(x: size.width, y: yPos))
-                    let style = index == 2
-                        ? StrokeStyle(lineWidth: 0.6)
-                        : StrokeStyle(lineWidth: 0.6, dash: [3, 3])
-                    context.stroke(ref, with: .color(gridColor), style: style)
-                }
-
-                guard hasSeries else { return }
-
-                let plotWidth = max(1, size.width - rightInset)
-                let slots = max(points.count - 1, 12)
-
-                func coords(_ extract: (HistoryPoint) -> Double) -> [CGPoint] {
-                    points.enumerated().map { idx, pt in
-                        let slotIdx = slots - (points.count - 1 - idx)
-                        let x = CGFloat(slotIdx) / CGFloat(slots) * plotWidth
-                        let ratio = max(0, min(1, extract(pt) / ceiling))
-                        let y = bottomY - CGFloat(ratio) * usableHeight
-                        return CGPoint(x: x, y: y)
-                    }
-                }
-
-                let downloadPts = coords { $0.download }
-                let uploadPts = coords { $0.upload }
-                let downloadPath = Self.monotoneSmoothPath(points: downloadPts)
-                let uploadPath = Self.monotoneSmoothPath(points: uploadPts)
-
-                // 下载填充：三段柔和垂直渐变
-                if let first = downloadPts.first, let last = downloadPts.last {
-                    var dlArea = downloadPath
-                    dlArea.addLine(to: CGPoint(x: last.x, y: bottomY))
-                    dlArea.addLine(to: CGPoint(x: first.x, y: bottomY))
-                    dlArea.closeSubpath()
-                    let topAlpha = colorScheme == .dark ? 0.26 : 0.20
-                    context.fill(dlArea, with: .linearGradient(
-                        Gradient(stops: [
-                            .init(color: Color.blue.opacity(topAlpha), location: 0),
-                            .init(color: Color.blue.opacity(0.07), location: 0.55),
-                            .init(color: Color.blue.opacity(0), location: 1)
-                        ]),
-                        startPoint: CGPoint(x: 0, y: topInset),
-                        endPoint: CGPoint(x: 0, y: bottomY)
-                    ))
-                }
-
-                // 上传填充：克制双段渐变
-                if let first = uploadPts.first, let last = uploadPts.last {
-                    var ulArea = uploadPath
-                    ulArea.addLine(to: CGPoint(x: last.x, y: bottomY))
-                    ulArea.addLine(to: CGPoint(x: first.x, y: bottomY))
-                    ulArea.closeSubpath()
-                    let ulAlpha = colorScheme == .dark ? 0.15 : 0.11
-                    context.fill(ulArea, with: .linearGradient(
-                        Gradient(colors: [Color.purple.opacity(ulAlpha), Color.purple.opacity(0)]),
-                        startPoint: CGPoint(x: 0, y: topInset),
-                        endPoint: CGPoint(x: 0, y: bottomY)
-                    ))
-                }
-
-                context.stroke(
-                    downloadPath,
-                    with: .color(Color.blue),
-                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
-                )
-                context.stroke(
-                    uploadPath,
-                    with: .color(Color.purple),
-                    style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
-                )
-
-                // 右端最新采样点的外晕圈 + 实心亮点
-                for (ptOpt, dotColor) in [(uploadPts.last, Color.purple), (downloadPts.last, Color.blue)] {
-                    guard let pt = ptOpt else { continue }
-                    let haloRect = CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11)
-                    context.fill(Path(ellipseIn: haloRect), with: .color(dotColor.opacity(0.22)))
-                    let dotRect = CGRect(x: pt.x - 2.75, y: pt.y - 2.75, width: 5.5, height: 5.5)
-                    context.fill(Path(ellipseIn: dotRect), with: .color(dotColor))
-                    let coreRect = CGRect(x: pt.x - 1.0, y: pt.y - 1.0, width: 2.0, height: 2.0)
-                    context.fill(Path(ellipseIn: coreRect), with: .color(Color.white.opacity(0.65)))
+            func coords(_ value: (HistoryPoint) -> Double) -> [CGPoint] {
+                points.enumerated().map { index, point in
+                    let ratio = max(0, min(1, value(point) / peak))
+                    return CGPoint(
+                        x: CGFloat(index) * stepX,
+                        y: bottomY - CGFloat(ratio) * usableHeight
+                    )
                 }
             }
-            .drawingGroup()
 
-            if hasSeries {
-                Group {
-                    Text(formatSpeed(ceiling))
-                        .padding(.top, 2)
-                    Text(formatSpeed(ceiling / 2))
-                        .padding(.top, max(topInset + plotHeight * 0.5 - 12, 16))
-                }
-                .font(.system(size: 9.5, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(Color.secondary.opacity(0.75))
-                .padding(.leading, 8)
-                .allowsHitTesting(false)
-            } else {
-                Text("等待速率采样…")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .allowsHitTesting(false)
-            }
-        }
-        .frame(height: chartHeight)
-        .background {
-            shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.025))
-        }
-        .overlay {
-            shape.strokeBorder(
-                Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
-                lineWidth: 0.5
+            let downloadPath = Self.monotoneSmoothPath(points: coords { $0.download })
+            let uploadPath = Self.monotoneSmoothPath(points: coords { $0.upload })
+
+            var area = downloadPath
+            area.addLine(to: CGPoint(x: size.width, y: size.height))
+            area.addLine(to: CGPoint(x: 0, y: size.height))
+            area.closeSubpath()
+            context.fill(area, with: .linearGradient(
+                Gradient(colors: [
+                    Color.blue.opacity(isDark ? 0.24 : 0.20),
+                    Color.blue.opacity(0)
+                ]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: 0, y: size.height)
+            ))
+
+            context.stroke(
+                downloadPath,
+                with: .color(Color.blue),
+                style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+            )
+            context.stroke(
+                uploadPath,
+                with: .color(Color.purple),
+                style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
             )
         }
-        .clipShape(shape)
+        .frame(height: 76)
+        .drawingGroup()
         .accessibilityHidden(true)
     }
 
