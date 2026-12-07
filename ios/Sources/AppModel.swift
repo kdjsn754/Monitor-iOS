@@ -5731,10 +5731,22 @@ private struct NetVap {
             if enable && !dpiState.engine.ready {
                 let basePayload = "{\"module\":\"dpi\",\"func\":\"enable_dpi_base_service\",\"params\":{\"enable\":true}}"
                 let baseCmd = "ubus call gl-session call \(shQuote(basePayload)) 2>/dev/null || true"
+                let cpOffCmd = "ubus call gl-session call '{\"module\":\"dpi\",\"func\":\"set_content_protection\",\"params\":{\"enable\":false,\"category_list\":[\"gambling\",\"adult\",\"malware\"],\"app_list\":[],\"domain_list\":[]}}' 2>/dev/null || true"
                 let statusCmd = glSessionCallCommand(module: "dpi", funcName: "get_dpi_status", params: [:])
                 let baseScript = """
+                CP_PREV=$(uci -q get gl_dpi_content_protection.content_protection.enabled 2>/dev/null || echo 0)
+                CP_CATS=$(uci -q get gl_dpi_content_protection.content_protection.category 2>/dev/null || true)
                 echo @@DPI_BASE
                 \(baseCmd)
+                if [ "$CP_PREV" != "1" ]; then
+                    if [ -n "$CP_CATS" ]; then
+                        uci set gl_dpi_content_protection.content_protection.enabled='0' 2>/dev/null || true
+                        uci commit gl_dpi_content_protection 2>/dev/null || true
+                        ubus call gl-session call '{"module":"dpi","func":"set_content_protection","params":{"enable":false,"category_list":['"$(printf '"%s",' $CP_CATS | sed 's/,$//')"'],"app_list":[],"domain_list":[]}}' 2>/dev/null || true
+                    else
+                        \(cpOffCmd)
+                    fi
+                fi
                 sleep 1
                 echo @@DPI_STATUS
                 \(statusCmd)
