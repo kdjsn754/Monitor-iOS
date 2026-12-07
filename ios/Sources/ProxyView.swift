@@ -128,6 +128,7 @@ struct ProxyView: View {
             // 和「关闭」钮，盖住底栏反而更像「进了面板」；半屏 sheet 会露出底下的页面。
             .fullScreenCover(item: $panelTarget) { target in
                 PanelView(target: target)
+                    .environment(model)
                     .preferredColorScheme(.light)
             }
             // 代理配置统一收口为一个配置中心页，不再分散两个入口互相遮掩。

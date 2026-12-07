@@ -22,6 +22,7 @@ struct DpiStatsView: View {
     @State private var searchText = ""
     @State private var confirmClear = false
     @State private var selectedApp: DpiAppTraffic?
+    @State private var pendingEnabled: Bool? = nil
 
     private var state: DpiOverviewState { model.dpiState }
 
@@ -159,9 +160,14 @@ struct DpiStatsView: View {
                 }
 
                 Toggle("", isOn: Binding(
-                    get: { state.enabled },
+                    get: { pendingEnabled ?? state.enabled },
                     set: { newValue in
-                        Task { await model.setDpiFlowEnabled(newValue) }
+                        guard newValue != (pendingEnabled ?? state.enabled) else { return }
+                        pendingEnabled = newValue
+                        Task {
+                            await model.setDpiFlowEnabled(newValue)
+                            pendingEnabled = nil
+                        }
                     }
                 ))
                 .labelsHidden()
@@ -303,7 +309,11 @@ struct DpiStatsView: View {
             }
 
             Button {
-                Task { await model.setDpiFlowEnabled(true) }
+                pendingEnabled = true
+                Task {
+                    await model.setDpiFlowEnabled(true)
+                    pendingEnabled = nil
+                }
             } label: {
                 HStack(spacing: 6) {
                     if model.dpiBusy {

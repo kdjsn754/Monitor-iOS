@@ -38,7 +38,7 @@ struct PanelView: View {
         self.autoLoginPassword = target.autoLoginPassword
         self.autoFillOnLoad = target.autoFillOnLoad
     }
-    @Environment(AppModel.self) private var model: AppModel
+    @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.dismiss) private var dismiss
     @State private var progress: Double = 0
     @State private var pageReady = false
@@ -193,8 +193,8 @@ struct PanelView: View {
         // 控制面板与路由器网页后台内置 WebView 与本地网页模板普遍按浅色设计，固定为浅色避免跟随系统深色变暗或反色。
         .preferredColorScheme(.light)
         // 打开网页或面板期间暂停后台 2 秒 SSH / curl 轮询，释放路由器 CPU 与接口并发，彻底解决加载慢与偶发白屏。
-        .onAppear { model.pushSecondarySuspend() }
-        .onDisappear { model.popSecondarySuspend() }
+        .onAppear { model?.pushSecondarySuspend() }
+        .onDisappear { model?.popSecondarySuspend() }
     }
 }
 
@@ -255,8 +255,6 @@ private final class EdgeFreeWebView: WKWebView {
 }
 
 private struct PanelWebView: UIViewRepresentable {
-    private static let sharedProcessPool = WKProcessPool()
-
     let url: URL
     @Binding var progress: Double
     @Binding var pageReady: Bool
@@ -271,7 +269,6 @@ private struct PanelWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.processPool = Self.sharedProcessPool
         configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         // v2.5.10：那条 12pt 亮带是 zashboard 的 `.status-bar-tint`——一条

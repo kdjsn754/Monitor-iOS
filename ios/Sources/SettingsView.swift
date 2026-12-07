@@ -34,6 +34,7 @@ struct SettingsView: View {
                             Task { await model.refreshLedState() }
                         }) { target in
                             PanelView(target: target)
+                                .environment(model)
                                 .preferredColorScheme(.light)
                         }
                     AppearanceCard()
