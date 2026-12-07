@@ -142,6 +142,8 @@ final class AppModel {
     var dpiLoading = false
     /// 正在切换 DPI 数据统计开关或清空数据（避免连点）。
     var dpiBusy = false
+    /// DPI 总览请求递增序号，快速切换时间窗时丢弃过期响应。
+    @ObservationIgnored private var dpiRequestToken = 0
 
     var openClash = OpenClashInfo()
     /// OpenClash 的完整状态（装没装、代理模式、配置列表）是否已经成功问过一次。
@@ -5500,8 +5502,14 @@ private struct NetVap {
         }
         guard connected else { return }
 
+        dpiRequestToken += 1
+        let token = dpiRequestToken
         dpiLoading = true
-        defer { dpiLoading = false }
+        defer {
+            if token == dpiRequestToken {
+                dpiLoading = false
+            }
+        }
 
         let statusCmd = glSessionCallCommand(module: "dpi", funcName: "get_dpi_status", params: [:])
         let cfgCmd = glSessionCallCommand(module: "dpi", funcName: "get_dpi_config", params: [:])
@@ -5532,6 +5540,7 @@ private struct NetVap {
 
         do {
             let output = try await execute(script, timeout: 15)
+            guard token == dpiRequestToken else { return }
             let sections = parseSections(output)
 
             var next = dpiState
@@ -5631,6 +5640,7 @@ private struct NetVap {
             next.error = nil
             dpiState = next
         } catch {
+            guard token == dpiRequestToken else { return }
             dpiState.loaded = true
             dpiState.error = describe(error)
         }

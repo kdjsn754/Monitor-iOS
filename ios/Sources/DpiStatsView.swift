@@ -21,6 +21,7 @@ struct DpiStatsView: View {
     @State private var rankTab: RankTab = .apps
     @State private var searchText = ""
     @State private var confirmClear = false
+    @State private var selectedApp: DpiAppTraffic?
 
     private var state: DpiOverviewState { model.dpiState }
 
@@ -55,27 +56,28 @@ struct DpiStatsView: View {
         .navigationTitle("数据统计")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .navigationDestination(for: DpiAppTraffic.self) { app in
+        .navigationDestination(item: $selectedApp) { app in
             DpiAppDetailView(app: app, window: model.dpiState.window)
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    guard model.connected, !model.dpiBusy, !model.dpiLoading else { return }
                     Task { await model.refreshDpiOverview(window: model.dpiState.window) }
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
                 }
-                .disabled(!model.connected || model.dpiBusy || model.dpiLoading)
                 .navBarTint()
                 .accessibilityLabel("刷新数据统计")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    guard model.connected, state.enabled, !model.dpiBusy, state.totalBytes > 0 else { return }
                     confirmClear = true
                 } label: {
                     Image(systemName: "trash")
                 }
-                .disabled(!model.connected || !state.enabled || model.dpiBusy || state.totalBytes <= 0)
+                .disabled(!model.connected || !state.enabled || state.totalBytes <= 0)
                 .navBarTint()
                 .accessibilityLabel("清空统计数据")
             }
@@ -199,12 +201,11 @@ struct DpiStatsView: View {
             ForEach(DpiTimeWindow.allCases) { item in
                 let isSelected = (state.window == item)
                 Button {
-                    if state.window != item {
-                        Task { await model.refreshDpiOverview(window: item) }
-                    }
+                    guard !model.dpiBusy, state.window != item else { return }
+                    Task { await model.refreshDpiOverview(window: item) }
                 } label: {
                     Text(item.title)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(isSelected ? Color.blue : Color.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
@@ -221,7 +222,6 @@ struct DpiStatsView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(model.dpiLoading || model.dpiBusy)
             }
         }
         .padding(3)
@@ -472,7 +472,9 @@ struct DpiStatsView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(list.enumerated()), id: \.element.id) { index, app in
                         if index > 0 { CardRule(leading: 44) }
-                        NavigationLink(value: app) {
+                        Button {
+                            selectedApp = app
+                        } label: {
                             appRow(app, shareTotal: denominator)
                         }
                         .buttonStyle(.plain)
@@ -795,14 +797,20 @@ struct DpiAppDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    guard !loading else { return }
                     Task { await loadDetail() }
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
                 }
-                .disabled(loading)
                 .navBarTint()
                 .accessibilityLabel("刷新应用详情")
             }
+        }
+        .onAppear {
+            model.pushSecondarySuspend()
+        }
+        .onDisappear {
+            model.popSecondarySuspend()
         }
         .task {
             // 等待 push 转场动画完成首帧再发起加载，避免切页瞬间掉帧。

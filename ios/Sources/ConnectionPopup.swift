@@ -20,6 +20,8 @@ enum ConnectionPhase: Equatable {
 /// 打开 App 自动连接时盖在界面上的进度卡：
 /// 握手 → 读信息 → 完成，成功后自动收起，失败则给出重试。
 struct ConnectionPopupView: View {
+    @Environment(\.colorScheme) private var scheme
+
     let phase: ConnectionPhase
     let routerTitle: String
     let routerSubtitle: String
@@ -47,37 +49,24 @@ struct ConnectionPopupView: View {
         }
     }
 
-    private var detail: String? {
-        switch phase {
-        case .connecting, .connected:
-            return routerSubtitle.isEmpty ? routerTitle : "\(routerTitle)\n\(routerSubtitle)"
-        case .failed:
-            return nil
-        }
+    private var primaryHost: String {
+        let title = routerTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sub = routerSubtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { return sub }
+        if sub.isEmpty || sub == title { return title }
+        if sub.contains(title) { return sub }
+        return "\(title) · \(sub)"
     }
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.26)
+            Color.black.opacity(scheme == .dark ? 0.34 : 0.14)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {}
 
-            VStack(spacing: 16) {
-                badge
-
-                VStack(spacing: 6) {
-                    Text(headline)
-                        .font(.headline)
-                    if let text = detail {
-                        Text(text)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 14) {
+                headerRow
 
                 switch phase {
                 case .failed(let message):
@@ -88,31 +77,71 @@ struct ConnectionPopupView: View {
 
                 buttons
             }
-            .frame(width: 266)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 22)
-            // v2.4.6：连接弹窗是盖在主界面之上的一次性浮层，不跟背景一起透。
-            // 卡片一透，底下「硬件状态 / CPU / 内存」的字会穿上来叠在步骤上，
-            // 截图里那张「连接成功」就是这样糊成一团的。
-            .glassCard(padding: 0, cornerRadius: 24, opaque: true)
-            .shadow(color: .black.opacity(0.18), radius: 26, y: 12)
+            .frame(width: 292)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 18)
+            .background {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.18 : 0.55), lineWidth: 0.8)
+            }
+            .shadow(color: .black.opacity(scheme == .dark ? 0.40 : 0.16), radius: 28, y: 12)
         }
     }
 
-    // MARK: - 顶部图标
+    // MARK: - 紧凑横排头部
+
+    private var headerRow: some View {
+        HStack(spacing: 12) {
+            badge
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                if !primaryHost.isEmpty {
+                    Text(primaryHost)
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if phase.isConnecting, let start = startedAt {
+                TimelineView(.periodic(from: start, by: 1)) { context in
+                    Text("\(max(0, Int(context.date.timeIntervalSince(start))))s")
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                }
+            }
+        }
+    }
+
+    // MARK: - 左侧圆角徽章
 
     private var badge: some View {
         ZStack {
-            Circle()
-                .fill(tint.opacity(0.12))
-                .frame(width: 72, height: 72)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(tint.opacity(0.16))
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(tint.opacity(0.28), lineWidth: 0.8)
 
             if phase.isConnecting {
                 Circle()
                     .trim(from: 0, to: 0.7)
                     .stroke(tint.opacity(0.85),
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .frame(width: 62, height: 62)
+                            style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                    .frame(width: 30, height: 30)
                     .rotationEffect(.degrees(spin ? 360 : 0))
                     .animation(spin ? .linear(duration: 1).repeatForever(autoreverses: false) : nil,
                                value: spin)
@@ -124,22 +153,20 @@ struct ConnectionPopupView: View {
                             spin = false
                         }
                     }
-            }
 
-            if phase.isConnecting {
-                // 连接中画的就是这台路由器，用和桌面图标同一枚线稿。
-                RouterGlyph(size: 30, tint: tint)
+                RouterGlyph(size: 17, tint: tint)
             } else {
                 Image(systemName: iconName)
-                    .font(.system(size: 26, weight: .semibold))
+                    .font(.system(size: phase.isConnected ? 20 : 18,
+                                  weight: phase.isConnected ? .bold : .semibold))
                     .foregroundStyle(tint)
             }
         }
+        .frame(width: 44, height: 44)
     }
 
-    /// 连接中已经改用 RouterGlyph，这里只剩「成功 / 失败」两种符号。
     private var iconName: String {
-        phase.isConnected ? "checkmark" : "exclamationmark"
+        phase.isConnected ? "checkmark" : "exclamationmark.triangle.fill"
     }
 
     private func restartSpin() {
@@ -159,32 +186,43 @@ struct ConnectionPopupView: View {
     }
 
     private var steps: some View {
-        VStack(spacing: 9) {
+        VStack(spacing: 8) {
             stepRow("建立 SSH 会话",
                     state: phase.isConnecting ? .active : .done)
             stepRow("读取路由器信息",
                     state: phase.isConnected ? .done : .idle)
             stepRow("开始实时监控",
                     state: phase.isConnected ? .done : .idle)
-            if phase.isConnecting, let start = startedAt {
-                TimelineView(.periodic(from: start, by: 1)) { context in
-                    Text("已等待 \(max(0, Int(context.date.timeIntervalSince(start)))) 秒")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
         }
-        .padding(.horizontal, 2)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            Color.primary.opacity(scheme == .dark ? 0.07 : 0.045),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
     }
 
     private func stepRow(_ text: String, state: StepState) -> some View {
-        HStack(spacing: 9) {
+        let statusText: String
+        let statusColor: Color
+        switch state {
+        case .done:
+            statusText = "已完成"
+            statusColor = Color.green
+        case .active:
+            statusText = "进行中"
+            statusColor = Color.blue
+        case .idle:
+            statusText = "等待"
+            statusColor = Color.secondary
+        }
+
+        return HStack(spacing: 9) {
             Group {
                 switch state {
                 case .done:
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(Color.green)
                 case .active:
                     ProgressView()
                         .scaleEffect(0.6)
@@ -197,30 +235,35 @@ struct ConnectionPopupView: View {
             .frame(width: 16, height: 16)
 
             Text(text)
-                .font(.caption)
+                .font(.system(size: 12.5, weight: state == .idle ? .regular : .medium))
                 .foregroundStyle(state == .idle ? Color.secondary : Color.primary)
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+
+            Text(statusText)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(statusColor)
         }
     }
 
     // MARK: - 失败说明
 
     private func failedDetail(_ message: String) -> some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("请检查地址、密码，或确认路由器已开启 SSH。")
                 .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+                .foregroundStyle(Color.secondary)
             Text(message)
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.red)
                 .lineLimit(3)
                 .truncationMode(.tail)
-                .frame(maxWidth: .infinity)
-                .padding(8)
-                .softTile(.red, radius: 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(
+                    Color.red.opacity(0.10),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
         }
     }
 
@@ -230,49 +273,16 @@ struct ConnectionPopupView: View {
     private var buttons: some View {
         switch phase {
         case .connecting:
-            VStack(spacing: 9) {
-                Button {
-                    onCancel()
-                } label: {
-                    Text("停止连接")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                }
-                .buttonStyle(.bordered)
-                .tint(.red)
-
-                Button {
-                    onDismiss()
-                } label: {
-                    Text("在后台继续")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
+            HStack(spacing: 10) {
+                SheetOverlayButton(title: "在后台继续") { onDismiss() }
+                SheetOverlayButton(title: "停止连接", tint: .red) { onCancel() }
             }
         case .connected:
             EmptyView()
         case .failed:
-            VStack(spacing: 8) {
-                Button {
-                    onRetry()
-                } label: {
-                    Text("重试")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                }
-                .buttonStyle(GlassProminentButtonStyle())
-
-                Button {
-                    onDismiss()
-                } label: {
-                    Text("关闭")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
+            HStack(spacing: 10) {
+                SheetOverlayButton(title: "关闭") { onDismiss() }
+                SheetOverlayButton(title: "重试", tint: .blue) { onRetry() }
             }
         }
     }

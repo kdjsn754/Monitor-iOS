@@ -45,6 +45,8 @@ struct NetworkView: View {
     @State private var showWifi = false
     /// DPI 数据统计二级页（v3.9.1 从概览/设置归位网络页）。
     @State private var showDpiStats = false
+    /// 从网络页 DPI 卡片直接点击单个应用进详情页（使用 item 绑定避开列表重建重置）。
+    @State private var selectedDpiApp: DpiAppTraffic?
     /// 跨页跳转过来时若网络数据还没加载完，先暂存目标，等加载完成立刻滚动。
     @State private var pendingFocus: String?
 
@@ -120,6 +122,9 @@ struct NetworkView: View {
                 // DPI 数据统计二级页（v3.9.1 归位网络页）。
                 .navigationDestination(isPresented: $showDpiStats) {
                     DpiStatsView()
+                }
+                .navigationDestination(item: $selectedDpiApp) { app in
+                    DpiAppDetailView(app: app, window: model.dpiState.window)
                 }
                 // 底栏在 `MainTabs` 上挂着 `.tint(.primary)`，那是往下传的环境值。
                 // 这一页不再整页染蓝（v2.9.2）：按钮文字一律主色，只有开关是蓝的，
@@ -627,8 +632,8 @@ struct NetworkView: View {
                             CardRule()
                             ForEach(preview) { app in
                                 if app.id != preview.first?.id { CardRule(leading: 42) }
-                                NavigationLink {
-                                    DpiAppDetailView(app: app, window: state.window)
+                                Button {
+                                    selectedDpiApp = app
                                 } label: {
                                     dpiPreviewRow(app, shareTotal: denominator)
                                 }

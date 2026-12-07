@@ -75,29 +75,12 @@ struct RootView: View {
             // 200 ms 内就结束了，旧写法会先糊一层全屏遮罩再撤掉——一次白闪，
             // 看着比实际耗时更「卡」。真慢了（超出 0.35 秒）照样亮，不会没有反馈。
             if (model.reconnecting && recoveringVisible) || model.activityTitle != nil {
-                ZStack {
-                    Color.black.opacity(0.18)
-                        .ignoresSafeArea()
-                    VStack(spacing: 10) {
-                        ProgressView()
-                            .tint(.blue)
-                        Text(model.reconnecting
-                             ? "正在恢复连接"
-                             : (model.activityTitle ?? "正在处理"))
-                            .font(.headline)
-                        Text(model.reconnecting
-                             ? "正在重新建立 SSH 会话…"
-                             : (model.activitySubtitle ?? ""))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(width: 230)
-                    .padding(.vertical, 22)
-                    // v2.4.6：和连接弹窗同理，浮层保持不透光。
-                    .glassCard(padding: 0, cornerRadius: 22, opaque: true)
-                }
+                ActivityGlassOverlay(
+                    title: model.reconnecting ? "正在恢复连接" : (model.activityTitle ?? "正在处理"),
+                    subtitle: model.reconnecting ? "正在重新建立 SSH 会话…" : (model.activitySubtitle ?? "")
+                )
                 .transition(.opacity)
+                .zIndex(2)
             }
         }
         .overlay(alignment: .top) {
@@ -256,6 +239,58 @@ struct RootView: View {
     private func migrateThemeModeIfNeeded() {
         guard themeMode != "light", themeMode != "dark" else { return }
         themeMode = UITraitCollection.current.userInterfaceStyle == .dark ? "dark" : "light"
+    }
+}
+
+/// 恢复连接 / 后台操作浮层：采用与全 App 一致的磨砂玻璃卡片，消除不透明大黑块。
+private struct ActivityGlassOverlay: View {
+    @Environment(\.colorScheme) private var scheme
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(scheme == .dark ? 0.34 : 0.14)
+                .ignoresSafeArea()
+
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.blue.opacity(0.14))
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.blue.opacity(0.24), lineWidth: 0.7)
+                    ProgressView()
+                        .tint(.blue)
+                }
+                .frame(width: 40, height: 40)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+            .frame(width: 256)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.18 : 0.55), lineWidth: 0.8)
+            }
+            .shadow(color: .black.opacity(scheme == .dark ? 0.40 : 0.16), radius: 26, y: 12)
+        }
     }
 }
 

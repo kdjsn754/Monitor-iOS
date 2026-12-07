@@ -38,8 +38,10 @@ struct PanelView: View {
         self.autoLoginPassword = target.autoLoginPassword
         self.autoFillOnLoad = target.autoFillOnLoad
     }
+    @Environment(AppModel.self) private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var progress: Double = 0
+    @State private var pageReady = false
     @State private var error: String?
     /// 清除网页数据的确认浮层（v2.5.5）。
     @State private var confirmClear = false
@@ -60,6 +62,7 @@ struct PanelView: View {
                 PanelWebView(
                     url: url,
                     progress: $progress,
+                    pageReady: $pageReady,
                     error: $error,
                     probe: $probe,
                     autoLoginUser: autoLoginUser,
@@ -70,6 +73,17 @@ struct PanelView: View {
                 // 网页自己的底栏（代理/连接/日志/规则/设置）贴着那条线，下面留一条白带。
                 // 底栏是网页画的，不归 SwiftUI 管，所以只能把视口拉满、让它自己贴到底。
                 .ignoresSafeArea(.container, edges: .bottom)
+                if !pageReady && error == nil {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .tint(.blue)
+                        Text("正在载入\(title)…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                }
                 if progress > 0 && progress < 1 {
                     ProgressView(value: progress)
                         .progressViewStyle(.linear)
@@ -178,6 +192,9 @@ struct PanelView: View {
         }
         // 控制面板与路由器网页后台内置 WebView 与本地网页模板普遍按浅色设计，固定为浅色避免跟随系统深色变暗或反色。
         .preferredColorScheme(.light)
+        // 打开网页或面板期间暂停后台 2 秒 SSH / curl 轮询，释放路由器 CPU 与接口并发，彻底解决加载慢与偶发白屏。
+        .onAppear { model.pushSecondarySuspend() }
+        .onDisappear { model.popSecondarySuspend() }
     }
 }
 
@@ -238,8 +255,11 @@ private final class EdgeFreeWebView: WKWebView {
 }
 
 private struct PanelWebView: UIViewRepresentable {
+    private static let sharedProcessPool = WKProcessPool()
+
     let url: URL
     @Binding var progress: Double
+    @Binding var pageReady: Bool
     @Binding var error: String?
     /// v2.5.10：亮带的自检结果（空 = 已经没了，界面上不显示任何东西）。
     @Binding var probe: String
@@ -251,6 +271,8 @@ private struct PanelWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        configuration.processPool = Self.sharedProcessPool
+        configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         // v2.5.10：那条 12pt 亮带是 zashboard 的 `.status-bar-tint`——一条
         // `position:fixed; top:0; height:12px; opacity:.12` 的白色薄膜，本来只给
@@ -289,8 +311,12 @@ private struct PanelWebView: UIViewRepresentable {
         context.coordinator.webView = webView
         context.coordinator.observe()
         context.coordinator.loadedURL = url
-        webView.load(URLRequest(url: url))
+        webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 15))
         return webView
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.teardown(webView: uiView)
     }
 
     /// 盖掉 zashboard 那条 12pt「状态栏染色膜」（v2.5.10），并给翻页容器一个合成层提示。
@@ -368,11 +394,12 @@ private struct PanelWebView: UIViewRepresentable {
         }
         guard context.coordinator.loadedURL != url else { return }
         context.coordinator.loadedURL = url
-        webView.load(URLRequest(url: url))
+        webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 15))
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         private let progress: Binding<Double>
+        private let pageReady: Binding<Bool>
         private let error: Binding<String?>
         private let probe: Binding<String>
         private let autoLoginUser: String?
@@ -382,6 +409,9 @@ private struct PanelWebView: UIViewRepresentable {
         private var observer: NSObjectProtocol?
         private var clearObserver: NSObjectProtocol?
         private var fillLoginObserver: NSObjectProtocol?
+        private var progressObservation: NSKeyValueObservation?
+        private var blankCheckWork: DispatchWorkItem?
+        private var blankRecoveryUsed = false
         private var autoLoginAttempts = 0
         /// 进度条兜底（v2.6.4）：见 `armProgressWatchdog()`。
         private var progressWatchdog: DispatchWorkItem?
@@ -395,6 +425,7 @@ private struct PanelWebView: UIViewRepresentable {
 
         init(_ parent: PanelWebView) {
             self.progress = parent.$progress
+            self.pageReady = parent.$pageReady
             self.error = parent.$error
             self.probe = parent.$probe
             self.autoLoginUser = parent.autoLoginUser
@@ -404,16 +435,32 @@ private struct PanelWebView: UIViewRepresentable {
         }
 
         func observe() {
+            if let webView {
+                progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        let value = view.estimatedProgress
+                        if value > 0, value < 1 {
+                            self.progress.wrappedValue = value
+                        }
+                        if value >= 0.72 {
+                            self.pageReady.wrappedValue = true
+                        }
+                    }
+                }
+            }
             observer = NotificationCenter.default.addObserver(
                 forName: .panelReload, object: nil, queue: .main
             ) { [weak self] _ in
                 self?.error.wrappedValue = nil
+                self?.pageReady.wrappedValue = false
+                self?.blankRecoveryUsed = false
                 // 失败页上的「重试」走这里：那次加载失败时 `webView.url` 是 nil，
                 // 以前 `guard let url = webView.url` 直接返回——按了等于没按（v3.1.8 修）。
                 guard let self, let webView = self.webView else { return }
                 let target = webView.url ?? self.initialURL
                 self.loadedURL = target
-                webView.load(URLRequest(url: target))
+                webView.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15))
             }
             clearObserver = NotificationCenter.default.addObserver(
                 forName: .panelClearData, object: nil, queue: .main
@@ -427,6 +474,28 @@ private struct PanelWebView: UIViewRepresentable {
                 self.autoLoginAttempts = 0
                 self.attemptAutoLogin(immediate: true)
             }
+        }
+
+        func teardown(webView: WKWebView) {
+            cancelProgressWatchdog()
+            blankCheckWork?.cancel()
+            blankCheckWork = nil
+            progressObservation?.invalidate()
+            progressObservation = nil
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+                self.observer = nil
+            }
+            if let clearObserver {
+                NotificationCenter.default.removeObserver(clearObserver)
+                self.clearObserver = nil
+            }
+            if let fillLoginObserver {
+                NotificationCenter.default.removeObserver(fillLoginObserver)
+                self.fillLoginObserver = nil
+            }
+            webView.stopLoading()
+            webView.navigationDelegate = nil
         }
 
         /// 清空 WebKit 落盘的一切（缓存、Cookie、localStorage、IndexedDB、Service Worker），
@@ -463,6 +532,8 @@ private struct PanelWebView: UIViewRepresentable {
             error.wrappedValue = nil
             probe.wrappedValue = ""
             progress.wrappedValue = 0.05
+            blankCheckWork?.cancel()
+            blankCheckWork = nil
             // 首次加载给足时间（真的可能慢）；已经加载过一遍的，后面这些多是页面自己
             // 发起的重导航，两秒足够，别让用户再盯着一条死条。
             progressRounds = 0
@@ -472,12 +543,71 @@ private struct PanelWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             cancelProgressWatchdog()
             progress.wrappedValue = 1
+            pageReady.wrappedValue = true
             hasLoadedOnce = true
             verifyTopBand()
+            scheduleBlankCheck()
             if autoFillOnLoad {
                 attemptAutoLogin()
             }
         }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            cancelProgressWatchdog()
+            blankCheckWork?.cancel()
+            blankCheckWork = nil
+            pageReady.wrappedValue = false
+            error.wrappedValue = nil
+            progress.wrappedValue = 0.08
+            let target = webView.url ?? initialURL
+            webView.load(URLRequest(
+                url: target,
+                cachePolicy: .reloadIgnoringLocalCacheData,
+                timeoutInterval: 15
+            ))
+        }
+
+        private func scheduleBlankCheck() {
+            blankCheckWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.blankCheckWork = nil
+                self?.recoverIfStillBlank()
+            }
+            blankCheckWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
+        }
+
+        private func recoverIfStillBlank() {
+            guard !blankRecoveryUsed, let webView else { return }
+            webView.evaluateJavaScript(Self.visibleContentScript) { [weak self] result, _ in
+                DispatchQueue.main.async {
+                    guard let self, !self.blankRecoveryUsed, let webView = self.webView else { return }
+                    let hasContent = (result as? NSNumber)?.boolValue ?? true
+                    if !hasContent {
+                        self.blankRecoveryUsed = true
+                        self.pageReady.wrappedValue = false
+                        self.progress.wrappedValue = 0.08
+                        let target = webView.url ?? self.initialURL
+                        webView.load(URLRequest(
+                            url: target,
+                            cachePolicy: .reloadIgnoringLocalCacheData,
+                            timeoutInterval: 15
+                        ))
+                    }
+                }
+            }
+        }
+
+        private static let visibleContentScript = #"""
+        (function(){
+          var b = document.body;
+          if (!b) return false;
+          var text = (b.innerText || '').trim();
+          if (text.length > 0) return true;
+          if (b.querySelector('canvas,svg,img,input,button')) return true;
+          return false;
+        })();
+        """#
 
         // MARK: - 进度条兜底（v2.6.4）
 
@@ -515,6 +645,7 @@ private struct PanelWebView: UIViewRepresentable {
                     // 已经画出来、或者早就不在加载了 —— 都算加载完。
                     if painted || !webView.isLoading || self.progressRounds >= 2 {
                         self.progress.wrappedValue = 1
+                        self.pageReady.wrappedValue = true
                         self.verifyTopBand()
                     } else {
                         self.progressRounds += 1
@@ -691,6 +822,8 @@ private struct PanelWebView: UIViewRepresentable {
 
         deinit {
             progressWatchdog?.cancel()
+            blankCheckWork?.cancel()
+            progressObservation?.invalidate()
             if let observer {
                 NotificationCenter.default.removeObserver(observer)
             }
