@@ -26,6 +26,11 @@ struct DpiStatsView: View {
 
     private var state: DpiOverviewState { model.dpiState }
 
+    /// 仅当 DPI 基础引擎已就绪且统计规则开启时，数据统计才处于有效开启状态。
+    private var effectiveEnabled: Bool {
+        state.engine.ready && state.enabled
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: UI.cardSpacing) {
@@ -39,7 +44,7 @@ struct DpiStatsView: View {
 
                 if !state.loaded {
                     loadingSkeleton
-                } else if !state.enabled {
+                } else if !effectiveEnabled {
                     disabledStateCard
                 } else {
                     overviewCard
@@ -73,12 +78,12 @@ struct DpiStatsView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    guard model.connected, state.enabled, !model.dpiBusy, state.totalBytes > 0 else { return }
+                    guard model.connected, effectiveEnabled, !model.dpiBusy, state.totalBytes > 0 else { return }
                     confirmClear = true
                 } label: {
                     Image(systemName: "trash")
                 }
-                .disabled(!model.connected || !state.enabled || state.totalBytes <= 0)
+                .disabled(!model.connected || !effectiveEnabled || state.totalBytes <= 0)
                 .navBarTint()
                 .accessibilityLabel("清空统计数据")
             }
@@ -142,8 +147,12 @@ struct DpiStatsView: View {
                         Text("DPI 数据统计")
                             .font(UI.cardTitle())
                             .foregroundStyle(Color.primary)
-                        if state.loaded && state.engine.ready {
-                            StatusTag(text: "核心就绪", color: .green)
+                        if state.loaded {
+                            if state.engine.ready {
+                                StatusTag(text: "核心就绪", color: .green)
+                            } else {
+                                StatusTag(text: "引擎未开启", color: .orange)
+                            }
                         }
                     }
                     Text(engineSubtitle)
@@ -160,9 +169,9 @@ struct DpiStatsView: View {
                 }
 
                 Toggle("", isOn: Binding(
-                    get: { pendingEnabled ?? state.enabled },
+                    get: { pendingEnabled ?? effectiveEnabled },
                     set: { newValue in
-                        guard newValue != (pendingEnabled ?? state.enabled) else { return }
+                        guard newValue != (pendingEnabled ?? effectiveEnabled) else { return }
                         pendingEnabled = newValue
                         Task {
                             await model.setDpiFlowEnabled(newValue)
@@ -175,7 +184,7 @@ struct DpiStatsView: View {
                 .disabled(!model.connected || model.dpiBusy || !state.loaded)
             }
 
-            if state.loaded && state.enabled {
+            if state.loaded && effectiveEnabled {
                 CardRule()
                 windowSelector
             }
@@ -298,10 +307,12 @@ struct DpiStatsView: View {
             .frame(width: 52, height: 52)
 
             VStack(spacing: 6) {
-                Text("数据统计未开启")
+                Text(!state.engine.ready ? "DPI 引擎未开启" : "数据统计未开启")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Color.primary)
-                Text("开启后将在路由器本地按 1 小时、1 天或 7 天统计各应用与设备流量（开启时固件将自动关闭硬件网络加速）。")
+                Text(!state.engine.ready
+                     ? "需先开启路由器 DPI 基础引擎，才能统计各应用与设备流量（开启时固件将自动关闭硬件网络加速）。"
+                     : "开启后将在路由器本地按 1 小时、1 天或 7 天统计各应用与设备流量（开启时固件将自动关闭硬件网络加速）。")
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -321,7 +332,9 @@ struct DpiStatsView: View {
                             .controlSize(.small)
                             .tint(.white)
                     }
-                    Text(model.dpiBusy ? "正在开启…" : "启用数据统计")
+                    Text(model.dpiBusy
+                         ? (!state.engine.ready ? "正在开启 DPI 引擎…" : "正在开启…")
+                         : (!state.engine.ready ? "开启 DPI 引擎并启用统计" : "启用数据统计"))
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .foregroundStyle(Color.white)

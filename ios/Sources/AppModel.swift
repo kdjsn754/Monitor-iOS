@@ -5562,10 +5562,10 @@ private struct NetVap {
 
             if let ruleRes = parseGlSessionResult(sections["DPI_RULE"] ?? "") {
                 next.enabled = dpiBool(ruleRes["enable"])
-                dpiEnabled = next.enabled
+                dpiEnabled = next.engine.ready && next.enabled
             }
 
-            if next.enabled {
+            if next.engine.ready && next.enabled {
                 var parsedApps: [DpiAppTraffic] = []
                 var foundAllDownload: Double = 0
                 var foundAllUpload: Double = 0
@@ -5691,7 +5691,26 @@ private struct NetVap {
         }
     }
 
-    /// 切换 DPI 数据统计开关并回读确认（官方接口会自动处理硬件加速与 netifyd 联动）。
+    private func dpiEngineErrorText(_ code: Int) -> String {
+        switch code {
+        case -1, -2, -7:
+            return "开启 DPI 引擎请求失败，请检查路由器网络后重试。"
+        case -3:
+            return "开启 DPI 引擎未收到服务响应，请稍后重试。"
+        case -4:
+            return "DPI 引擎返回数据格式异常。"
+        case -5:
+            return "路由器 DPI 引擎许可校验未通过。"
+        case -9:
+            return "缺少 DPI 引擎配置信息。"
+        case -10:
+            return "开启 DPI 引擎网络超时，请检查路由器外网连接。"
+        default:
+            return "开启 DPI 引擎失败（错误码 \(code)）。"
+        }
+    }
+
+    /// 切换 DPI 数据统计开关并回读确认（开启统计前若基础引擎未就绪，会自动先激活 DPI 基础服务）。
     func setDpiFlowEnabled(_ enable: Bool) async {
         guard connected else {
             let msg = "路由器未连接，请重新连接后再试。"
@@ -5700,36 +5719,81 @@ private struct NetVap {
             return
         }
         guard !dpiBusy else { return }
-        let previous = dpiState.enabled
+        let previousEnabled = dpiState.enabled
+        let previousReady = dpiState.engine.ready
         dpiState.error = nil
-        dpiEnabled = enable
+        dpiEnabled = dpiState.engine.ready && enable
         dpiState.enabled = enable
         dpiBusy = true
         defer { dpiBusy = false }
 
-        // 严格手拼 JSON 布尔字面量 true / false，避免 Swift Bool 被 Foundation NSNumber 序列化成 0 / 1 导致固件 Lua 端误判为 truthy。
-        let boolLiteral = enable ? "true" : "false"
-        let timeValue = dpiState.window.rawValue
-        let setPayload = "{\"module\":\"flow_statistics\",\"func\":\"set_statistics_rule\",\"params\":{\"enable\":\(boolLiteral),\"time\":\"\(timeValue)\",\"type\":\"app\"}}"
-        let setCmd = "ubus call gl-session call \(shQuote(setPayload)) 2>/dev/null || true"
-        let readCmd = glSessionCallCommand(
-            module: "flow_statistics",
-            funcName: "get_statistics_rule",
-            params: [:]
-        )
-        let script = """
-        \(setCmd)
-        sleep 1
-        echo @@RULE
-        \(readCmd)
-        """
-
         do {
+            if enable && !dpiState.engine.ready {
+                let basePayload = "{\"module\":\"dpi\",\"func\":\"enable_dpi_base_service\",\"params\":{\"enable\":true}}"
+                let baseCmd = "ubus call gl-session call \(shQuote(basePayload)) 2>/dev/null || true"
+                let statusCmd = glSessionCallCommand(module: "dpi", funcName: "get_dpi_status", params: [:])
+                let baseScript = """
+                echo @@DPI_BASE
+                \(baseCmd)
+                sleep 1
+                echo @@DPI_STATUS
+                \(statusCmd)
+                """
+                let baseOut = try await execute(baseScript, timeout: 65)
+                let baseSections = parseSections(baseOut)
+                if let baseRes = parseGlSessionResult(baseSections["DPI_BASE"] ?? ""),
+                   baseRes["status"] != nil {
+                    let code = dpiInt(baseRes["status"])
+                    if code != 0 && code != -8 {
+                        let msg = dpiEngineErrorText(code)
+                        dpiState.engine.ready = previousReady
+                        dpiState.enabled = previousEnabled
+                        dpiEnabled = previousReady && previousEnabled
+                        dpiState.error = msg
+                        presentError(msg)
+                        return
+                    }
+                }
+                var nowReady = false
+                if let statusRes = parseGlSessionResult(baseSections["DPI_STATUS"] ?? "") {
+                    nowReady = (dpiString(statusRes["status"]) == "1")
+                    let lib = dpiString(statusRes["lib_version"])
+                    if !lib.isEmpty { dpiState.engine.libVersion = lib }
+                }
+                guard nowReady else {
+                    let msg = "DPI 基础引擎尚未就绪，请检查路由器联网状态后重试。"
+                    dpiState.engine.ready = false
+                    dpiState.enabled = previousEnabled
+                    dpiEnabled = false
+                    dpiState.error = msg
+                    presentError(msg)
+                    return
+                }
+                dpiState.engine.ready = true
+            }
+
+            // 严格手拼 JSON 布尔字面量 true / false，避免 Swift Bool 被 Foundation NSNumber 序列化成 0 / 1 导致固件 Lua 端误判为 truthy。
+            let boolLiteral = enable ? "true" : "false"
+            let timeValue = dpiState.window.rawValue
+            let setPayload = "{\"module\":\"flow_statistics\",\"func\":\"set_statistics_rule\",\"params\":{\"enable\":\(boolLiteral),\"time\":\"\(timeValue)\",\"type\":\"app\"}}"
+            let setCmd = "ubus call gl-session call \(shQuote(setPayload)) 2>/dev/null || true"
+            let readCmd = glSessionCallCommand(
+                module: "flow_statistics",
+                funcName: "get_statistics_rule",
+                params: [:]
+            )
+            let script = """
+            \(setCmd)
+            sleep 1
+            echo @@RULE
+            \(readCmd)
+            """
+
             let output = try await execute(script, timeout: 20)
             let sections = parseSections(output)
             guard let ruleRes = parseGlSessionResult(sections["RULE"] ?? "") else {
-                dpiEnabled = previous
-                dpiState.enabled = previous
+                dpiState.enabled = previousEnabled
+                dpiEnabled = dpiState.engine.ready && previousEnabled
                 let msg = "未能读取数据统计规则状态，请稍后重试。"
                 dpiState.error = msg
                 presentError(msg)
@@ -5737,15 +5801,15 @@ private struct NetVap {
             }
             let actual = dpiBool(ruleRes["enable"])
             guard actual == enable else {
-                dpiEnabled = actual
                 dpiState.enabled = actual
+                dpiEnabled = dpiState.engine.ready && actual
                 let msg = "路由器未能应用数据统计开关状态，请检查是否与其它功能冲突。"
                 dpiState.error = msg
                 presentError(msg)
                 return
             }
-            dpiEnabled = enable
             dpiState.enabled = enable
+            dpiEnabled = dpiState.engine.ready && enable
             dpiState.error = nil
             if enable {
                 await refreshDpiOverview(window: dpiState.window)
@@ -5760,12 +5824,13 @@ private struct NetVap {
             }
             notice = Notice(
                 kind: .ok,
-                title: enable ? "数据统计已开启" : "数据统计已关闭",
+                title: (!previousReady && enable) ? "DPI 引擎与数据统计已开启" : (enable ? "数据统计已开启" : "数据统计已关闭"),
                 detail: enable ? "DPI 引擎已开始在本地统计各应用与设备流量。" : "已停止流量统计采集。"
             )
         } catch {
-            dpiEnabled = previous
-            dpiState.enabled = previous
+            dpiState.engine.ready = previousReady
+            dpiState.enabled = previousEnabled
+            dpiEnabled = previousReady && previousEnabled
             let msg = describe(error)
             dpiState.error = msg
             presentError(msg)

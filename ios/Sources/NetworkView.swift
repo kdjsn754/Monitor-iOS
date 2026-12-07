@@ -568,9 +568,9 @@ struct NetworkView: View {
                     trailingAction: state.loaded ? { showDpiStats = true } : nil) {
             LoadedSwap(loaded: state.loaded) {
                 VStack(spacing: 0) {
-                    if !state.enabled {
+                    if !state.engine.ready || !state.enabled {
                         HStack(spacing: 8) {
-                            Text("DPI 数据统计未开启")
+                            Text(!state.engine.ready ? "DPI 引擎未开启" : "DPI 数据统计未开启")
                                 .font(UI.row())
                                 .foregroundStyle(.secondary)
                             Spacer(minLength: 0)
