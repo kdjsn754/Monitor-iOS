@@ -307,16 +307,6 @@ private struct PortSlotTile: View {
                     )
 
                 Spacer(minLength: 4)
-
-                HStack(spacing: 3.5) {
-                    Circle()
-                        .fill(port.up ? WifiPalette.live : Color(.systemGray4))
-                        .frame(width: 6, height: 6)
-                        .shadow(color: port.up ? WifiPalette.live.opacity(0.6) : .clear, radius: 3)
-                    Circle()
-                        .fill(port.up && port.speed >= 1000 ? accent : Color(.systemGray4).opacity(0.6))
-                        .frame(width: 5, height: 5)
-                }
             }
 
             RJ45PortGlyph(connected: port.up, accent: accent)

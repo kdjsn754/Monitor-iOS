@@ -116,12 +116,16 @@ struct FanControlView: View {
         }
         .task {
             if !model.fan.loaded {
-                // 等待 push 动画首帧完成再发起首次 SSH 读取，避免转场掉帧。
-                try? await Task.sleep(for: .milliseconds(260))
+                // 短暂让出 push 首帧，避免转场掉帧同时缩短首开等待。
+                try? await Task.sleep(for: .milliseconds(120))
                 if Task.isCancelled { return }
+                await model.refreshFan()
+                seed()
+            } else {
+                // 已预热或二次进入时直接展示缓存，后台静默同步最新配置。
+                await model.refreshFan()
+                seed()
             }
-            await model.refreshFan()
-            seed()
             // 页面开着就每 2 秒刷一次**运行态**（温度 / 转速 / PWM / 守护进程）。
             // 只刷运行态、不重读配置：`uci show` 又慢又没必要，而且整份 `fan`
             // 被覆盖会把正在拖的曲线草稿顶回旧值。
@@ -733,22 +737,25 @@ private struct FanCurveChart: View {
     var body: some View {
         let current = currentPercent
         return Canvas { context, size in
-            guard size.width > 4, size.height > 4 else { return }
-            let top: CGFloat = 4
-            let height = size.height - top - 2
-            let width = size.width
+            guard size.width > 16, size.height > 18 else { return }
+            // 四周留出大于橙点半径(5pt)的内边距，确保 0% / 100% 及左右边界圆点完整不截断。
+            let top: CGFloat = 7
+            let bottom: CGFloat = 7
+            let horizontalInset: CGFloat = 6
+            let height = size.height - top - bottom
+            let plotWidth = size.width - horizontalInset * 2
 
             func point(_ temp: Double, _ percent: Double) -> CGPoint {
                 let tx = (temp - Self.minTemp) / (Self.maxTemp - Self.minTemp)
                 let ty = percent / 100
-                return CGPoint(x: CGFloat(min(max(tx, 0), 1)) * width,
+                return CGPoint(x: horizontalInset + CGFloat(min(max(tx, 0), 1)) * plotWidth,
                                y: top + CGFloat(1 - min(max(ty, 0), 1)) * height)
             }
 
             // 0% 基线：曲线贴底时才看得出「这里是关着的」。
             var baseline = Path()
-            baseline.move(to: CGPoint(x: 0, y: top + height))
-            baseline.addLine(to: CGPoint(x: width, y: top + height))
+            baseline.move(to: CGPoint(x: horizontalInset, y: top + height))
+            baseline.addLine(to: CGPoint(x: horizontalInset + plotWidth, y: top + height))
             context.stroke(baseline,
                            with: .color(Color(.separator).opacity(0.5)),
                            style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -767,8 +774,8 @@ private struct FanCurveChart: View {
             curve.addLine(to: point(Self.maxTemp, maxPercent))
 
             var area = curve
-            area.addLine(to: CGPoint(x: width, y: top + height))
-            area.addLine(to: CGPoint(x: 0, y: top + height))
+            area.addLine(to: CGPoint(x: horizontalInset + plotWidth, y: top + height))
+            area.addLine(to: CGPoint(x: horizontalInset, y: top + height))
             area.closeSubpath()
             context.fill(area, with: .linearGradient(
                 Gradient(colors: [Color.blue.opacity(0.18), Color.blue.opacity(0)]),
@@ -806,7 +813,7 @@ private struct FanCurveChart: View {
                 context.fill(Path(ellipseIn: inner), with: .color(Color(.systemBackground)))
             }
         }
-        .frame(height: 86)
+        .frame(height: 92)
         // 和概览页的速度曲线一样：Canvas 是立即模式，滚动时每一帧都会重跑这段 draw，
         // 压成离屏图层之后滚动只做合成。这里没有文字，不会糊字。
         .drawingGroup()

@@ -242,54 +242,59 @@ struct RootView: View {
     }
 }
 
-/// 恢复连接 / 后台操作浮层：采用与全 App 一致的磨砂玻璃卡片，消除不透明大黑块。
+/// 恢复连接 / 后台操作浮层：轻盈通透的居中磨砂玻璃胶囊 HUD。
 private struct ActivityGlassOverlay: View {
     @Environment(\.colorScheme) private var scheme
     let title: String
     let subtitle: String
 
+    private var capsuleBorder: LinearGradient {
+        LinearGradient(
+            colors: [
+                Color.white.opacity(scheme == .dark ? 0.28 : 0.78),
+                Color.white.opacity(scheme == .dark ? 0.08 : 0.22)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
     var body: some View {
         ZStack {
-            Color.black.opacity(scheme == .dark ? 0.34 : 0.14)
+            Color.black.opacity(scheme == .dark ? 0.24 : 0.08)
                 .ignoresSafeArea()
 
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.blue.opacity(0.14))
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.blue.opacity(0.24), lineWidth: 0.7)
-                    ProgressView()
-                        .tint(.blue)
-                }
-                .frame(width: 40, height: 40)
+            HStack(spacing: 12) {
+                ProgressView()
+                    .tint(Color.blue)
+                    .controlSize(.regular)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 15.5, weight: .semibold))
+                        .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(Color.primary)
+                        .lineLimit(1)
                     if !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: 12))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(Color.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
-
-                Spacer(minLength: 0)
             }
-            .frame(width: 256)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 16)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 13)
+            .frame(minWidth: 204, maxWidth: 286, alignment: .leading)
             .background {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                Capsule()
                     .fill(.ultraThinMaterial)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.18 : 0.55), lineWidth: 0.8)
+                Capsule()
+                    .strokeBorder(capsuleBorder, lineWidth: 0.9)
             }
-            .shadow(color: .black.opacity(scheme == .dark ? 0.40 : 0.16), radius: 26, y: 12)
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.14), radius: 22, y: 10)
         }
     }
 }

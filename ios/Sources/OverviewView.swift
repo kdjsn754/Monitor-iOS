@@ -78,6 +78,13 @@ struct OverviewView: View {
                 // 内容不会被压住：滚动视图会自动让出底栏的安全区（以前那句注释是误判）。
                 FanControlView()
             }
+            .task(id: model.connected) {
+                // 首屏稳住后在后台静默预热一次风扇配置，点进「风扇控制」即可 0ms 秒开。
+                guard model.connected, !model.fan.loaded else { return }
+                try? await Task.sleep(for: .milliseconds(1600))
+                guard !Task.isCancelled, model.connected, !model.fan.loaded else { return }
+                await model.refreshFan()
+            }
         }
     }
 

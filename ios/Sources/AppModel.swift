@@ -4694,13 +4694,17 @@ private struct NetVap {
 
     // MARK: - 风扇控制
 
+    @ObservationIgnored private var fanRefreshing = false
+
     /// 读一次风扇状态：插件配置（gl-fanctrl）+ 官方温控配置（glfan）+ 温度 / 转速 / PWM + 服务运行态。
     ///
     /// 一条命令取全，失败也不弹红字：面板上有刷新按钮，重连之后自己会补上。
     func refreshFan() async {
-        guard connected else { return }
+        guard connected, !fanRefreshing else { return }
+        fanRefreshing = true
+        defer { fanRefreshing = false }
         do {
-            let sections = parseSections(try await execute(fanStatusCommand))
+            let sections = parseSections(try await execute(fanStatusCommand, timeout: 12))
             var next = parseFan(sections)
             // 状态段完全没回来（通道被切断）时不要覆盖上一次的结果，
             // 否则面板会瞬间变成「未安装插件」。
@@ -6901,38 +6905,40 @@ private extension AppModel {
     /// 而 `ps` 第 11516 号进程明明还在跑（固件 4.11.0 实测）。
     /// `ps w`（wide）不截断；后面那个不带 `w` 的再兜一层，防某些固件的 `ps` 不认这个参数。
     var fanStatusCommand: String {
-        lowPriority("""
+        """
         echo @@FANCTRL
-        if [ -f /etc/config/gl_fanctrl ]; then echo installed; else echo missing; fi
-        uci -q show gl_fanctrl 2>/dev/null
+        if [ -f /etc/config/gl_fanctrl ]; then echo installed; uci -q show gl_fanctrl 2>/dev/null; else echo missing; fi
         echo @@GLFAN
-        if [ -f /etc/config/glfan ]; then echo supported; else echo unsupported; fi
-        uci -q show glfan 2>/dev/null
+        if [ -f /etc/config/glfan ]; then echo supported; uci -q show glfan 2>/dev/null; else echo unsupported; fi
         echo @@FANTEMP
         p=$(sed -n 1p /proc/gl-hw-info/temperature 2>/dev/null)
-        if [ -n "$p" ] && [ -r "$p" ]; then read -r v < "$p"; echo "$v"; fi
-        for f in /sys/class/thermal/thermal_zone*/temp; do
-          if [ -r "$f" ]; then read -r v < "$f"; echo "$v"; break; fi
-        done
+        if [ -n "$p" ] && [ -r "$p" ]; then read -r v < "$p"; echo "$v"
+        else
+          for f in /sys/class/thermal/thermal_zone*/temp; do
+            if [ -r "$f" ]; then read -r v < "$f"; echo "$v"; break; fi
+          done
+        fi
         echo @@FANRPM
-        if [ -r /proc/gl-hw-info/fan_speed ]; then read -r v < /proc/gl-hw-info/fan_speed; echo "$v"; fi
-        for f in /sys/class/hwmon/hwmon*/fan*_input; do
-          if [ -r "$f" ]; then read -r v < "$f"; echo "$v"; break; fi
-        done
+        if [ -r /proc/gl-hw-info/fan_speed ]; then read -r v < /proc/gl-hw-info/fan_speed; echo "$v"
+        else
+          for f in /sys/class/hwmon/hwmon*/fan*_input; do
+            if [ -r "$f" ]; then read -r v < "$f"; echo "$v"; break; fi
+          done
+        fi
         echo @@FANPWM
         for d in /sys/class/thermal/cooling_device*; do
           if [ -r "$d/cur_state" ]; then
-            t=$(cat "$d/type" 2>/dev/null)
-            c=$(cat "$d/cur_state" 2>/dev/null)
-            m=$(cat "$d/max_state" 2>/dev/null)
+            read -r t < "$d/type" 2>/dev/null || t=""
+            read -r c < "$d/cur_state" 2>/dev/null || c=""
+            read -r m < "$d/max_state" 2>/dev/null || m=""
             echo "$t $c $m"
           fi
         done
         echo @@FANSVC
-        if ps w 2>/dev/null | grep -q "[g]l-fanctrl-daemon" || ps 2>/dev/null | grep -q "[g]l-fanctrl-daemon"; then echo plugin=1; else echo plugin=0; fi
+        if pgrep -f "gl-fanctrl-daemon" >/dev/null 2>&1 || ps w 2>/dev/null | grep -q "[g]l-fanctrl-daemon"; then echo plugin=1; else echo plugin=0; fi
         if pidof gl_fan >/dev/null 2>&1 || ps w 2>/dev/null | grep -q "[/]usr/bin/gl_fan"; then echo official=1; else echo official=0; fi
         true
-        """)
+        """
     }
 
     /// 面板轮询用的轻量版：只有温度、转速、PWM、守护进程，没有 `uci show`。
@@ -6943,26 +6949,30 @@ private extension AppModel {
         lowPriority("""
         echo @@FANTEMP
         p=$(sed -n 1p /proc/gl-hw-info/temperature 2>/dev/null)
-        if [ -n "$p" ] && [ -r "$p" ]; then read -r v < "$p"; echo "$v"; fi
-        for f in /sys/class/thermal/thermal_zone*/temp; do
-          if [ -r "$f" ]; then read -r v < "$f"; echo "$v"; break; fi
-        done
+        if [ -n "$p" ] && [ -r "$p" ]; then read -r v < "$p"; echo "$v"
+        else
+          for f in /sys/class/thermal/thermal_zone*/temp; do
+            if [ -r "$f" ]; then read -r v < "$f"; echo "$v"; break; fi
+          done
+        fi
         echo @@FANRPM
-        if [ -r /proc/gl-hw-info/fan_speed ]; then read -r v < /proc/gl-hw-info/fan_speed; echo "$v"; fi
-        for f in /sys/class/hwmon/hwmon*/fan*_input; do
-          if [ -r "$f" ]; then read -r v < "$f"; echo "$v"; break; fi
-        done
+        if [ -r /proc/gl-hw-info/fan_speed ]; then read -r v < /proc/gl-hw-info/fan_speed; echo "$v"
+        else
+          for f in /sys/class/hwmon/hwmon*/fan*_input; do
+            if [ -r "$f" ]; then read -r v < "$f"; echo "$v"; break; fi
+          done
+        fi
         echo @@FANPWM
         for d in /sys/class/thermal/cooling_device*; do
           if [ -r "$d/cur_state" ]; then
-            t=$(cat "$d/type" 2>/dev/null)
-            c=$(cat "$d/cur_state" 2>/dev/null)
-            m=$(cat "$d/max_state" 2>/dev/null)
+            read -r t < "$d/type" 2>/dev/null || t=""
+            read -r c < "$d/cur_state" 2>/dev/null || c=""
+            read -r m < "$d/max_state" 2>/dev/null || m=""
             echo "$t $c $m"
           fi
         done
         echo @@FANSVC
-        if ps w 2>/dev/null | grep -q "[g]l-fanctrl-daemon" || ps 2>/dev/null | grep -q "[g]l-fanctrl-daemon"; then echo plugin=1; else echo plugin=0; fi
+        if pgrep -f "gl-fanctrl-daemon" >/dev/null 2>&1 || ps w 2>/dev/null | grep -q "[g]l-fanctrl-daemon"; then echo plugin=1; else echo plugin=0; fi
         if pidof gl_fan >/dev/null 2>&1 || ps w 2>/dev/null | grep -q "[/]usr/bin/gl_fan"; then echo official=1; else echo official=0; fi
         true
         """)
