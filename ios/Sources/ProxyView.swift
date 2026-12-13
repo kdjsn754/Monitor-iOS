@@ -6,7 +6,7 @@ import SwiftUI
 /// 控制面板 v2.0.1 从「状态与操作」卡的下半段拆出来，独立成卡。
 struct ProxyView: View {
     @Environment(AppModel.self) private var model: AppModel
-    @State private var panelTarget: PanelTarget?
+    @State private var showControlPanel = false
     @State private var showConfigCenter = false
     @State private var configCenterTab: ProxyConfigTab = .configs
     /// 右上角刷新的进行中标记：只用来把按钮换成转圈、拦住连点，不参与任何数据逻辑。
@@ -54,9 +54,7 @@ struct ProxyView: View {
                     // 先占住位置，别让布局跳。
                     if oc.installed || !model.ocStateLoaded {
                         ProxyPanelCard {
-                            if let url = oc.panelURL {
-                                panelTarget = PanelTarget(url: url)
-                            }
+                            showControlPanel = true
                         }
                     }
                     configCard
@@ -124,12 +122,9 @@ struct ProxyView: View {
                     model.scheduleAutoLoadSubscriptionUsage()
                 }
             }
-            // 控制面板改 fullScreenCover（v2.3.5，用户要求全屏）：WebView 自带导航栏
-            // 和「关闭」钮，盖住底栏反而更像「进了面板」；半屏 sheet 会露出底下的页面。
-            .fullScreenCover(item: $panelTarget) { target in
-                PanelView(target: target)
-                    .environment(model)
-                    .preferredColorScheme(.light)
+            // v3.9.9：控制面板改为原生 SwiftUI 适配（ClashPanelView），不再靠内置浏览器打开网页。
+            .navigationDestination(isPresented: $showControlPanel) {
+                ClashPanelView()
             }
             // 代理配置统一收口为一个配置中心页，不再分散两个入口互相遮掩。
             .navigationDestination(isPresented: $showConfigCenter) {
@@ -667,13 +662,12 @@ private struct ProxyPanelCard: View {
 
     private var oc: OpenClashInfo { model.openClash }
 
-    /// 面板这条路现在能不能真的打开：内核在跑、地址拼得出来。
-    private var canOpenPanel: Bool { oc.running && oc.panelURL != nil }
+    /// 面板这条路现在能不能真的打开：内核在跑、路由器地址已知即可直连 REST API。
+    private var canOpenPanel: Bool { oc.running && model.currentProfile != nil }
 
     private var panelAddress: String {
         guard let host = model.currentProfile?.host else { return "未获取到地址" }
-        let base = "\(host):\(oc.panelPort)"
-        return oc.dashboard.isEmpty ? base : "\(base) · \(oc.dashboard)"
+        return "\(host):\(oc.panelPort) · 原生控制面板"
     }
 
     /// 「面板不通」那句解释，只在「内核在跑、只是面板这条路不通」时给。
@@ -696,7 +690,7 @@ private struct ProxyPanelCard: View {
                     onOpenPanel()
                 } label: {
                     HStack(spacing: 7) {
-                        Image(systemName: "safari.fill")
+                        Image(systemName: "slider.horizontal.below.square.filled.and.square")
                             .font(.system(size: 13, weight: .semibold))
                         Text("打开控制面板")
                             .font(.system(size: 15, weight: .semibold))
