@@ -40,17 +40,13 @@ struct ClashPanelView: View {
     @State private var loaded = false
     @State private var errorText: String?
 
-    @State private var kernelName = "Clash"
-    @State private var kernelVersion = ""
-    @State private var currentMode = "rule"
-    @State private var modeBusy = false
-
     @State private var groups: [ClashProxyGroup] = []
     @State private var nodesByName: [String: ClashProxyNode] = [:]
     @State private var expandedGroups: Set<String> = []
     @State private var testingGroups: Set<String> = []
     @State private var testingNodes: Set<String> = []
-    @State private var proxySearch = ""
+    @State private var delayTestSession: DelayTestSession?
+    @State private var delayTestTask: Task<Void, Never>?
 
     @State private var connections: [ClashConnectionItem] = []
     @State private var connDownloadTotal: Double = 0
@@ -117,10 +113,14 @@ struct ClashPanelView: View {
             model.pushSecondarySuspend()
         }
         .onDisappear {
+            delayTestTask?.cancel()
+            delayTestTask = nil
             model.popSecondarySuspend()
         }
         .overlay {
-            if confirmCloseAll {
+            if let session = delayTestSession {
+                delayTestOverlay(session)
+            } else if confirmCloseAll {
                 SheetOverlay(onDismiss: { confirmCloseAll = false }) {
                     SheetOverlayCard {
                         VStack(alignment: .leading, spacing: 4) {
@@ -230,8 +230,6 @@ struct ClashPanelView: View {
 
     @ViewBuilder
     private var proxiesContent: some View {
-        modeAndSearchCard
-
         if !loaded && loading {
             loadingCard("正在连接控制面板…")
         } else if groups.isEmpty {
@@ -239,101 +237,19 @@ struct ClashPanelView: View {
                       title: "未读取到策略组",
                       subtitle: "请确认 OpenClash 正在运行且控制面板端口可达，然后点击右上角刷新。")
         } else {
-            let keyword = proxySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let visibleGroups = filteredGroups(keyword: keyword)
-            if visibleGroups.isEmpty {
-                emptyCard(icon: "magnifyingglass",
-                          title: "没有匹配的节点或策略组",
-                          subtitle: "尝试换一个关键词，或清空搜索条件。")
-            } else {
-                LazyVStack(spacing: UI.cardSpacing) {
-                    ForEach(visibleGroups) { group in
-                        proxyGroupCard(group, keyword: keyword)
-                    }
+            LazyVStack(spacing: UI.cardSpacing) {
+                ForEach(groups) { group in
+                    proxyGroupCard(group)
                 }
             }
         }
     }
 
-    private var modeAndSearchCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                CardTitle(title: kernelName, icon: "bolt.shield")
-                Spacer(minLength: 6)
-                if !kernelVersion.isEmpty {
-                    Text(kernelVersion)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-
-            modeSegmentedControl
-
-            searchField(text: $proxySearch, placeholder: "搜索策略组或节点名称")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
-    }
-
-    private var modeSegmentedControl: some View {
-        let modes: [(id: String, title: String)] = [
-            ("rule", "规则"),
-            ("global", "全局"),
-            ("direct", "直连")
-        ]
-        let trackFill = Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)
-        let activeFill = Color.blue.opacity(colorScheme == .dark ? 0.24 : 0.14)
-
-        return HStack(spacing: 4) {
-            ForEach(modes, id: \.id) { item in
-                let selected = (currentMode.lowercased() == item.id)
-                Button {
-                    guard !modeBusy, !selected else { return }
-                    Task { await switchMode(item.id) }
-                } label: {
-                    Text(item.title)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(selected ? Color.blue : Color.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background {
-                            if selected {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(activeFill)
-                            }
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(trackFill)
-        }
-    }
-
-    private func filteredGroups(keyword: String) -> [ClashProxyGroup] {
-        guard !keyword.isEmpty else { return groups }
-        return groups.filter { group in
-            if group.name.lowercased().contains(keyword) { return true }
-            return group.all.contains { $0.lowercased().contains(keyword) }
-        }
-    }
-
-    private func proxyGroupCard(_ group: ClashProxyGroup, keyword: String) -> some View {
-        let isExpanded = !keyword.isEmpty || expandedGroups.contains(group.name)
+    private func proxyGroupCard(_ group: ClashProxyGroup) -> some View {
+        let isExpanded = expandedGroups.contains(group.name)
         let isTesting = testingGroups.contains(group.name)
         let selectedDelay = delayValue(for: group.now)
-        let visibleNodes: [String] = {
-            if keyword.isEmpty || group.name.lowercased().contains(keyword) {
-                return group.all
-            }
-            return group.all.filter { $0.lowercased().contains(keyword) }
-        }()
+        let visibleNodes = group.all
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -388,7 +304,7 @@ struct ClashPanelView: View {
 
                 Button {
                     guard !isTesting else { return }
-                    Task { await testGroupDelay(group) }
+                    startGroupDelayTest(group)
                 } label: {
                     ZStack {
                         Circle()
@@ -914,41 +830,12 @@ struct ClashPanelView: View {
         defer { loading = false }
         do {
             let overview = try await client.fetchOverview()
-            kernelName = overview.isMeta ? "Mihomo" : "Clash"
-            kernelVersion = overview.version
-            currentMode = overview.mode
             groups = overview.groups
             nodesByName = overview.nodesByName
-            if expandedGroups.isEmpty, let first = overview.groups.first {
-                expandedGroups.insert(first.name)
-            }
             loaded = true
             errorText = nil
         } catch {
             errorText = "无法连接控制面板：\(error.localizedDescription)"
-        }
-    }
-
-    private func switchMode(_ mode: String) async {
-        guard let client = apiClient else { return }
-        let previous = currentMode
-        currentMode = mode
-        modeBusy = true
-        defer { modeBusy = false }
-        do {
-            try await client.setMode(mode)
-            errorText = nil
-            let title: String = {
-                switch mode {
-                case "global": return "已切换为全局模式"
-                case "direct": return "已切换为直连模式"
-                default: return "已切换为规则模式"
-                }
-            }()
-            model.notice = Notice(kind: .ok, title: title, detail: "内核运行模式已即时生效。")
-        } catch {
-            currentMode = previous
-            errorText = "切换模式失败：\(error.localizedDescription)"
         }
     }
 
@@ -969,28 +856,217 @@ struct ClashPanelView: View {
         }
     }
 
-    private func testGroupDelay(_ group: ClashProxyGroup) async {
+    private func startGroupDelayTest(_ group: ClashProxyGroup) {
         guard let client = apiClient else { return }
+        delayTestTask?.cancel()
+
+        let filteredTargets = group.all.filter { name in
+            guard let node = nodesByName[name] else { return true }
+            return !node.isBuiltin
+        }
+        let targets = filteredTargets.isEmpty ? group.all : filteredTargets
+        let entries = targets.map { DelayTestEntry(name: $0, status: .waiting) }
+        delayTestSession = DelayTestSession(groupName: group.name, entries: entries, finished: false)
         testingGroups.insert(group.name)
-        defer { testingGroups.remove(group.name) }
-        do {
-            let delays = try await client.testGroupDelay(group: group.name, nodes: group.all)
-            for (name, ms) in delays {
-                if var node = nodesByName[name] {
-                    node.delay = ms
-                    nodesByName[name] = node
+
+        delayTestTask = Task {
+            defer {
+                testingGroups.remove(group.name)
+            }
+            let maxConcurrent = 4
+            var nextIndex = 0
+
+            await withTaskGroup(of: (Int, String, Int).self) { taskGroup in
+                let initialCount = min(maxConcurrent, targets.count)
+                for _ in 0..<initialCount {
+                    let idx = nextIndex
+                    nextIndex += 1
+                    let name = targets[idx]
+                    updateDelayEntry(index: idx, status: .testing)
+                    taskGroup.addTask {
+                        let ms = await client.testNodeDelay(node: name)
+                        return (idx, name, ms)
+                    }
+                }
+
+                for await (idx, name, ms) in taskGroup {
+                    if Task.isCancelled { break }
+                    updateDelayEntry(index: idx, status: .done(ms))
+                    if var node = nodesByName[name] {
+                        node.delay = ms
+                        nodesByName[name] = node
+                    }
+                    if nextIndex < targets.count && !Task.isCancelled {
+                        let nextIdx = nextIndex
+                        nextIndex += 1
+                        let nextName = targets[nextIdx]
+                        updateDelayEntry(index: nextIdx, status: .testing)
+                        taskGroup.addTask {
+                            let nextMs = await client.testNodeDelay(node: nextName)
+                            return (nextIdx, nextName, nextMs)
+                        }
+                    }
                 }
             }
-            // 对于整组测速未返回延迟的普通代理节点，标记超时(0)。
-            for name in group.all {
-                if delays[name] == nil, var node = nodesByName[name], !node.isBuiltin {
-                    node.delay = 0
-                    nodesByName[name] = node
+
+            if !Task.isCancelled {
+                delayTestSession?.finished = true
+            }
+        }
+    }
+
+    private func updateDelayEntry(index: Int, status: DelayTestEntry.Status) {
+        guard var session = delayTestSession, index >= 0, index < session.entries.count else { return }
+        session.entries[index].status = status
+        delayTestSession = session
+    }
+
+    private func cancelDelayTest() {
+        delayTestTask?.cancel()
+        delayTestTask = nil
+        if let groupName = delayTestSession?.groupName {
+            testingGroups.remove(groupName)
+        }
+        delayTestSession = nil
+    }
+
+    // MARK: - 测速进度详情小弹窗
+
+    private func delayTestOverlay(_ session: DelayTestSession) -> some View {
+        let total = max(session.entries.count, 1)
+        let completed = session.completedCount
+        let border = LinearGradient(
+            colors: [
+                Color.white.opacity(colorScheme == .dark ? 0.26 : 0.76),
+                Color.white.opacity(colorScheme == .dark ? 0.08 : 0.22)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+
+        return ZStack {
+            Color.black.opacity(colorScheme == .dark ? 0.34 : 0.14)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if session.finished {
+                        delayTestSession = nil
+                    }
+                }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .fill((session.finished ? Color.green : Color.blue).opacity(0.16))
+                        Image(systemName: session.finished ? "checkmark" : "bolt.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(session.finished ? Color.green : Color.blue)
+                    }
+                    .frame(width: 32, height: 32)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(session.groupName) · 节点测速")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(session.finished
+                             ? "测速完成 · 可用 \(session.successCount) / 超时 \(session.timeoutCount)"
+                             : "正在并发检测节点延迟…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color.secondary)
+                            .monospacedDigit()
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text("\(completed)/\(session.entries.count)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(session.finished ? Color.green : Color.blue)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background {
+                            Capsule().fill((session.finished ? Color.green : Color.blue)
+                                .opacity(colorScheme == .dark ? 0.20 : 0.12))
+                        }
+                }
+
+                ProgressView(value: Double(completed), total: Double(total))
+                    .progressViewStyle(.linear)
+                    .tint(session.finished ? Color.green : Color.blue)
+
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(session.entries) { entry in
+                            if entry.id != session.entries.first?.id {
+                                CardRule()
+                            }
+                            HStack(spacing: 8) {
+                                Text(entry.name)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Color.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+
+                                Spacer(minLength: 6)
+
+                                switch entry.status {
+                                case .waiting:
+                                    Text("等待中")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color(.tertiaryLabel))
+                                case .testing:
+                                    HStack(spacing: 4) {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                        Text("测速中")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(Color.blue)
+                                    }
+                                case .done(let ms):
+                                    Text(delayLabel(ms))
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(delayColor(ms))
+                                }
+                            }
+                            .padding(.vertical, 7)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                }
+                .frame(maxHeight: 260)
+                .background {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.04))
+                }
+
+                HStack(spacing: 10) {
+                    if session.finished {
+                        SheetOverlayButton(title: "完成", tint: .blue) {
+                            delayTestSession = nil
+                        }
+                    } else {
+                        SheetOverlayButton(title: "取消测速", tint: .red) {
+                            cancelDelayTest()
+                        }
+                    }
                 }
             }
-            errorText = nil
-        } catch {
-            errorText = "测速失败：\(error.localizedDescription)"
+            .frame(width: 306)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 18)
+            .background {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(border, lineWidth: 0.9)
+            }
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.16), radius: 28, y: 12)
         }
     }
 
@@ -1058,6 +1134,45 @@ struct ClashPanelView: View {
 }
 
 // MARK: - Clash REST 数据模型
+
+private struct DelayTestEntry: Identifiable, Equatable {
+    enum Status: Equatable {
+        case waiting
+        case testing
+        case done(Int)
+    }
+
+    var id: String { name }
+    let name: String
+    var status: Status = .waiting
+}
+
+private struct DelayTestSession: Equatable {
+    let groupName: String
+    var entries: [DelayTestEntry]
+    var finished = false
+
+    var completedCount: Int {
+        entries.filter {
+            if case .done = $0.status { return true }
+            return false
+        }.count
+    }
+
+    var successCount: Int {
+        entries.filter {
+            if case .done(let ms) = $0.status { return ms > 0 }
+            return false
+        }.count
+    }
+
+    var timeoutCount: Int {
+        entries.filter {
+            if case .done(let ms) = $0.status { return ms <= 0 }
+            return false
+        }.count
+    }
+}
 
 private struct ClashProxyGroup: Identifiable, Equatable {
     var name: String
