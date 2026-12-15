@@ -128,9 +128,10 @@ struct ClashPanelView: View {
         .sheet(item: $activeGroupSheet) { target in
             if let group = groups.first(where: { $0.name == target.name }) {
                 groupNodePickerSheet(group)
-                    .presentationDetents([.medium, .fraction(0.92)])
+                    // 保留系统默认 Liquid Glass（不覆写 presentationBackground），
+                    // 展开档控制在 0.85 避免触发 iOS 26 全屏 sheet 自动降级为不透明底。
+                    .presentationDetents([.medium, .fraction(0.85)])
                     .presentationDragIndicator(.visible)
-                    .presentationBackground(.ultraThinMaterial)
             }
         }
         .onAppear {
