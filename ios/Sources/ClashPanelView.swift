@@ -128,8 +128,9 @@ struct ClashPanelView: View {
         .sheet(item: $activeGroupSheet) { target in
             if let group = groups.first(where: { $0.name == target.name }) {
                 groupNodePickerSheet(group)
-                    .presentationDetents([.medium, .large])
+                    .presentationDetents([.medium, .fraction(0.92)])
                     .presentationDragIndicator(.visible)
+                    .presentationBackground(.ultraThinMaterial)
             }
         }
         .onAppear {
@@ -366,6 +367,7 @@ struct ClashPanelView: View {
                 .padding(.top, 10)
                 .padding(.bottom, UI.pageBottomPadding)
             }
+            .scrollIndicators(.hidden)
             .navigationTitle(group.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
