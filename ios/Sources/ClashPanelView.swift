@@ -35,6 +35,8 @@ struct ClashPanelView: View {
 
     @Namespace private var tabNS
 
+    @AppStorage("clashGroupTwoColumns") private var twoColumns = true
+
     @State private var activeTab: PanelTab = .proxies
     @State private var loading = false
     @State private var loaded = false
@@ -43,6 +45,7 @@ struct ClashPanelView: View {
     @State private var groups: [ClashProxyGroup] = []
     @State private var nodesByName: [String: ClashProxyNode] = [:]
     @State private var expandedGroups: Set<String> = []
+    @State private var activeGroupSheet: ClashProxyGroupSheetTarget?
     @State private var testingGroups: Set<String> = []
     @State private var testingNodes: Set<String> = []
     @State private var delayTestSession: DelayTestSession?
@@ -98,6 +101,19 @@ struct ClashPanelView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
+            if activeTab == .proxies {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            twoColumns.toggle()
+                        }
+                    } label: {
+                        Image(systemName: twoColumns ? "rectangle.grid.1x2" : "square.grid.2x2")
+                    }
+                    .navBarTint()
+                    .accessibilityLabel(twoColumns ? "切换为单列布局" : "切换为双列布局")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     guard !loading else { return }
@@ -107,6 +123,13 @@ struct ClashPanelView: View {
                 }
                 .navBarTint()
                 .accessibilityLabel("刷新控制面板")
+            }
+        }
+        .sheet(item: $activeGroupSheet) { target in
+            if let group = groups.first(where: { $0.name == target.name }) {
+                groupNodePickerSheet(group)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
             }
         }
         .onAppear {
@@ -236,6 +259,16 @@ struct ClashPanelView: View {
             emptyCard(icon: "square.stack.3d.up.slash",
                       title: "未读取到策略组",
                       subtitle: "请确认 OpenClash 正在运行且控制面板端口可达，然后点击右上角刷新。")
+        } else if twoColumns {
+            let cols = [
+                GridItem(.flexible(), spacing: 10),
+                GridItem(.flexible(), spacing: 10)
+            ]
+            LazyVGrid(columns: cols, spacing: 10) {
+                ForEach(groups) { group in
+                    proxyGroupGridTile(group)
+                }
+            }
         } else {
             LazyVStack(spacing: UI.cardSpacing) {
                 ForEach(groups) { group in
@@ -245,10 +278,122 @@ struct ClashPanelView: View {
         }
     }
 
+    private func proxyGroupGridTile(_ group: ClashProxyGroup) -> some View {
+        let isTesting = testingGroups.contains(group.name)
+        let delay = resolvedDelay(for: group.now)
+        let alive = aliveCount(for: group)
+        let pillFill = delay != nil && (delay ?? 0) > 0
+            ? delayColor(delay ?? 0).opacity(colorScheme == .dark ? 0.18 : 0.11)
+            : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)
+
+        return VStack(alignment: .leading, spacing: 7) {
+            Text(group.name)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+
+            Text("\(group.type.uppercased()) · \(alive)/\(group.all.count)")
+                .font(.system(size: 10.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(Color.secondary)
+                .lineLimit(1)
+
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.right.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.secondary)
+
+                Text(group.now.isEmpty ? "未选择" : group.now)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 2)
+
+                Button {
+                    guard !isTesting else { return }
+                    startGroupDelayTest(group)
+                } label: {
+                    Group {
+                        if isTesting {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.blue)
+                        } else if let delay, delay > 0 {
+                            Text("\(delay)")
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(delayColor(delay))
+                        } else {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Color.secondary)
+                        }
+                    }
+                    .frame(minWidth: 34, minHeight: 22)
+                    .padding(.horizontal, 6)
+                    .background { Capsule().fill(pillFill) }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("测速 \(group.name)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(horizontal: 13, top: 12, bottom: 12)
+        .contentShape(RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous))
+        .onTapGesture {
+            activeGroupSheet = ClashProxyGroupSheetTarget(name: group.name)
+        }
+    }
+
+    private func groupNodePickerSheet(_ group: ClashProxyGroup) -> some View {
+        let isTesting = testingGroups.contains(group.name)
+        let columns = [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8)
+        ]
+
+        return NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(group.all, id: \.self) { nodeName in
+                        proxyNodeTile(group: group, nodeName: nodeName)
+                    }
+                }
+                .padding(.horizontal, UI.pagePadding)
+                .padding(.top, 10)
+                .padding(.bottom, UI.pageBottomPadding)
+            }
+            .navigationTitle(group.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        guard !isTesting else { return }
+                        activeGroupSheet = nil
+                        startGroupDelayTest(group)
+                    } label: {
+                        Image(systemName: "bolt.fill")
+                    }
+                    .navBarTint()
+                    .accessibilityLabel("测速 \(group.name)")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") {
+                        activeGroupSheet = nil
+                    }
+                    .navBarTint()
+                }
+            }
+        }
+    }
+
     private func proxyGroupCard(_ group: ClashProxyGroup) -> some View {
         let isExpanded = expandedGroups.contains(group.name)
         let isTesting = testingGroups.contains(group.name)
-        let selectedDelay = delayValue(for: group.now)
+        let selectedDelay = resolvedDelay(for: group.now)
         let visibleNodes = group.all
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -797,6 +942,28 @@ struct ClashPanelView: View {
         return node.delay
     }
 
+    /// 穿透策略组链路解析当前最终出口节点的真实延迟（例如 吹雪云 → 自动选择 → 133ms）。
+    private func resolvedDelay(for nodeName: String, depth: Int = 0) -> Int? {
+        guard !nodeName.isEmpty, depth < 6 else { return nil }
+        if let direct = nodesByName[nodeName]?.delay, direct > 0 {
+            return direct
+        }
+        if let subGroup = groups.first(where: { $0.name == nodeName }),
+           !subGroup.now.isEmpty, subGroup.now != nodeName {
+            return resolvedDelay(for: subGroup.now, depth: depth + 1)
+        }
+        return nodesByName[nodeName]?.delay
+    }
+
+    private func aliveCount(for group: ClashProxyGroup) -> Int {
+        group.all.filter { name in
+            guard let node = nodesByName[name] else { return false }
+            if node.isBuiltin { return node.alive }
+            if let d = node.delay { return d > 0 }
+            return node.alive
+        }.count
+    }
+
     private func delayLabel(_ delay: Int) -> String {
         delay > 0 ? "\(delay) ms" : "超时"
     }
@@ -865,8 +1032,14 @@ struct ClashPanelView: View {
             return !node.isBuiltin
         }
         let targets = filteredTargets.isEmpty ? group.all : filteredTargets
-        let entries = targets.map { DelayTestEntry(name: $0, status: .waiting) }
-        delayTestSession = DelayTestSession(groupName: group.name, entries: entries, finished: false)
+        delayTestSession = DelayTestSession(
+            groupName: group.name,
+            totalCount: targets.count,
+            completedCount: 0,
+            successCount: 0,
+            timeoutCount: 0,
+            finished: false
+        )
         testingGroups.insert(group.name)
 
         delayTestTask = Task {
@@ -876,49 +1049,51 @@ struct ClashPanelView: View {
             let maxConcurrent = 4
             var nextIndex = 0
 
-            await withTaskGroup(of: (Int, String, Int).self) { taskGroup in
+            await withTaskGroup(of: (String, Int).self) { taskGroup in
                 let initialCount = min(maxConcurrent, targets.count)
                 for _ in 0..<initialCount {
-                    let idx = nextIndex
+                    let name = targets[nextIndex]
                     nextIndex += 1
-                    let name = targets[idx]
-                    updateDelayEntry(index: idx, status: .testing)
                     taskGroup.addTask {
                         let ms = await client.testNodeDelay(node: name)
-                        return (idx, name, ms)
+                        return (name, ms)
                     }
                 }
 
-                for await (idx, name, ms) in taskGroup {
+                for await (name, ms) in taskGroup {
                     if Task.isCancelled { break }
-                    updateDelayEntry(index: idx, status: .done(ms))
+                    if var session = delayTestSession {
+                        session.completedCount += 1
+                        if ms > 0 {
+                            session.successCount += 1
+                        } else {
+                            session.timeoutCount += 1
+                        }
+                        delayTestSession = session
+                    }
                     if var node = nodesByName[name] {
                         node.delay = ms
                         nodesByName[name] = node
                     }
                     if nextIndex < targets.count && !Task.isCancelled {
-                        let nextIdx = nextIndex
+                        let nextName = targets[nextIndex]
                         nextIndex += 1
-                        let nextName = targets[nextIdx]
-                        updateDelayEntry(index: nextIdx, status: .testing)
                         taskGroup.addTask {
                             let nextMs = await client.testNodeDelay(node: nextName)
-                            return (nextIdx, nextName, nextMs)
+                            return (nextName, nextMs)
                         }
                     }
                 }
             }
 
-            if !Task.isCancelled {
-                delayTestSession?.finished = true
+            guard !Task.isCancelled else { return }
+            delayTestSession?.finished = true
+            try? await Task.sleep(for: .milliseconds(850))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                delayTestSession = nil
             }
         }
-    }
-
-    private func updateDelayEntry(index: Int, status: DelayTestEntry.Status) {
-        guard var session = delayTestSession, index >= 0, index < session.entries.count else { return }
-        session.entries[index].status = status
-        delayTestSession = session
     }
 
     private func cancelDelayTest() {
@@ -930,11 +1105,11 @@ struct ClashPanelView: View {
         delayTestSession = nil
     }
 
-    // MARK: - 测速进度详情小弹窗
+    // MARK: - 极简自动收起测速进度 HUD
 
     private func delayTestOverlay(_ session: DelayTestSession) -> some View {
-        let total = max(session.entries.count, 1)
-        let completed = session.completedCount
+        let total = max(session.totalCount, 1)
+        let completed = min(session.completedCount, total)
         let border = LinearGradient(
             colors: [
                 Color.white.opacity(colorScheme == .dark ? 0.26 : 0.76),
@@ -945,7 +1120,7 @@ struct ClashPanelView: View {
         )
 
         return ZStack {
-            Color.black.opacity(colorScheme == .dark ? 0.34 : 0.14)
+            Color.black.opacity(colorScheme == .dark ? 0.24 : 0.08)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -954,119 +1129,70 @@ struct ClashPanelView: View {
                     }
                 }
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(spacing: 12) {
                 HStack(spacing: 10) {
                     ZStack {
                         Circle()
                             .fill((session.finished ? Color.green : Color.blue).opacity(0.16))
-                        Image(systemName: session.finished ? "checkmark" : "bolt.fill")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(session.finished ? Color.green : Color.blue)
+                        if session.finished {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(Color.green)
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.blue)
+                        }
                     }
                     .frame(width: 32, height: 32)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(session.groupName) · 节点测速")
-                            .font(.system(size: 15, weight: .semibold))
+                        Text(session.finished ? "测速完成" : "正在测速 · \(session.groupName)")
+                            .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(Color.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text(session.finished
-                             ? "测速完成 · 可用 \(session.successCount) / 超时 \(session.timeoutCount)"
-                             : "正在并发检测节点延迟…")
+                             ? "可用 \(session.successCount) · 超时 \(session.timeoutCount)"
+                             : "已完成 \(completed) / \(session.totalCount) 个节点")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Color.secondary)
                             .monospacedDigit()
                     }
 
-                    Spacer(minLength: 4)
-
-                    Text("\(completed)/\(session.entries.count)")
-                        .font(.system(size: 12, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(session.finished ? Color.green : Color.blue)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background {
-                            Capsule().fill((session.finished ? Color.green : Color.blue)
-                                .opacity(colorScheme == .dark ? 0.20 : 0.12))
-                        }
+                    Spacer(minLength: 0)
                 }
 
                 ProgressView(value: Double(completed), total: Double(total))
                     .progressViewStyle(.linear)
                     .tint(session.finished ? Color.green : Color.blue)
 
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(session.entries) { entry in
-                            if entry.id != session.entries.first?.id {
-                                CardRule()
-                            }
-                            HStack(spacing: 8) {
-                                Text(entry.name)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(Color.primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-
-                                Spacer(minLength: 6)
-
-                                switch entry.status {
-                                case .waiting:
-                                    Text("等待中")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Color(.tertiaryLabel))
-                                case .testing:
-                                    HStack(spacing: 4) {
-                                        ProgressView()
-                                            .controlSize(.mini)
-                                        Text("测速中")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(Color.blue)
-                                    }
-                                case .done(let ms):
-                                    Text(delayLabel(ms))
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(delayColor(ms))
-                                }
-                            }
-                            .padding(.vertical, 7)
-                        }
+                if !session.finished {
+                    Button {
+                        cancelDelayTest()
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Color.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 10)
-                }
-                .frame(maxHeight: 260)
-                .background {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.04))
-                }
-
-                HStack(spacing: 10) {
-                    if session.finished {
-                        SheetOverlayButton(title: "完成", tint: .blue) {
-                            delayTestSession = nil
-                        }
-                    } else {
-                        SheetOverlayButton(title: "取消测速", tint: .red) {
-                            cancelDelayTest()
-                        }
-                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .frame(width: 306)
+            .frame(width: 242)
             .padding(.horizontal, 18)
-            .padding(.vertical, 18)
+            .padding(.vertical, 16)
             .background {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(.ultraThinMaterial)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(border, lineWidth: 0.9)
             }
-            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.16), radius: 28, y: 12)
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.14), radius: 24, y: 10)
         }
     }
 
@@ -1135,43 +1261,18 @@ struct ClashPanelView: View {
 
 // MARK: - Clash REST 数据模型
 
-private struct DelayTestEntry: Identifiable, Equatable {
-    enum Status: Equatable {
-        case waiting
-        case testing
-        case done(Int)
-    }
-
+private struct ClashProxyGroupSheetTarget: Identifiable, Equatable {
     var id: String { name }
     let name: String
-    var status: Status = .waiting
 }
 
 private struct DelayTestSession: Equatable {
     let groupName: String
-    var entries: [DelayTestEntry]
+    var totalCount: Int
+    var completedCount: Int
+    var successCount: Int
+    var timeoutCount: Int
     var finished = false
-
-    var completedCount: Int {
-        entries.filter {
-            if case .done = $0.status { return true }
-            return false
-        }.count
-    }
-
-    var successCount: Int {
-        entries.filter {
-            if case .done(let ms) = $0.status { return ms > 0 }
-            return false
-        }.count
-    }
-
-    var timeoutCount: Int {
-        entries.filter {
-            if case .done(let ms) = $0.status { return ms <= 0 }
-            return false
-        }.count
-    }
 }
 
 private struct ClashProxyGroup: Identifiable, Equatable {
