@@ -630,8 +630,7 @@ struct USBFileView: View {
         }
         let old = absDir + "/" + item.name
         let new = absDir + "/" + newName
-        let cmd = "[ -e \(USBFileView.usbShellQuote(new)) ] && { echo '@@ERR@@同名文件已存在'; exit 0; }; \
-        mv \(USBFileView.usbShellQuote(old)) \(USBFileView.usbShellQuote(new)) && echo OK || echo '@@ERR@@重命名失败'"
+        let cmd = "[ -e \(USBFileView.usbShellQuote(new)) ] && { echo '@@ERR@@同名文件已存在'; exit 0; }; mv \(USBFileView.usbShellQuote(old)) \(USBFileView.usbShellQuote(new)) && echo OK || echo '@@ERR@@重命名失败'"
         await runWrite(cmd, successToast: "已重命名为 \(newName)")
     }
 
@@ -642,8 +641,7 @@ struct USBFileView: View {
         }
         guard !mount.isEmpty else { actionError = "未检测到 U 盘"; return }
         let target = absDir + "/" + name
-        let cmd = "[ -e \(USBFileView.usbShellQuote(target)) ] && { echo '@@ERR@@同名文件夹已存在'; exit 0; }; \
-        mkdir -p \(USBFileView.usbShellQuote(target)) && echo OK || echo '@@ERR@@创建失败'"
+        let cmd = "[ -e \(USBFileView.usbShellQuote(target)) ] && { echo '@@ERR@@同名文件夹已存在'; exit 0; }; mkdir -p \(USBFileView.usbShellQuote(target)) && echo OK || echo '@@ERR@@创建失败'"
         await runWrite(cmd, successToast: "已创建文件夹 \(name)")
     }
 
