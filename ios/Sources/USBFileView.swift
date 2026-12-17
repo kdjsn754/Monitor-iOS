@@ -112,31 +112,7 @@ struct USBFileView: View {
         .navigationTitle("U 盘文件")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 14) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            viewMode = viewMode == .list ? .grid : .list
-                        }
-                    } label: {
-                        Image(systemName: viewMode == .list ? "square.grid.2x2" : "list.bullet")
-                    }
-                    .navBarTint()
-                    .accessibilityLabel(viewMode == .list ? "切换到网格" : "切换到列表")
-
-                    if busy {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Button { Task { await load() } } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                        }
-                        .navBarTint()
-                        .accessibilityLabel("刷新目录")
-                    }
-                }
-            }
-        }
+        .toolbar { toolbarContent }
         .task {
             try? await Task.sleep(for: .milliseconds(220))
             if Task.isCancelled { return }
@@ -151,125 +127,179 @@ struct USBFileView: View {
                 UsbQuickLook(url: previewURL, title: previewName)
             }
         }
-        // 文件条目操作菜单
-        .overlay {
-            if let menuTarget {
-                SheetOverlay(onDismiss: { self.menuTarget = nil }) {
-                    SheetOverlayCard {
-                        Text(menuTarget.name)
-                            .font(.system(size: 16, weight: .semibold))
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                        Text(menuTarget.isDir
-                             ? "文件夹"
-                             : "\(UsbFormat.bytes(menuTarget.size)) · \(menuTarget.timeText)")
+        // 文件条目操作菜单 / 删除 / 重命名 / 新建文件夹 / 轻提示
+        .overlay { fileMenuOverlay }
+        .overlay { deleteConfirmOverlay }
+        .overlay { renameOverlay }
+        .overlay { newFolderOverlay }
+        .overlay(alignment: .bottom) { toastOverlay }
+        .animation(.easeInOut(duration: 0.2), value: toastText != nil)
+    }
+
+    // MARK: - 工具栏
+
+    private var modeIconName: String {
+        if viewMode == .list { return "square.grid.2x2" }
+        return "list.bullet"
+    }
+
+    private var modeActionLabel: String {
+        if viewMode == .list { return "切换到网格" }
+        return "切换到列表"
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            HStack(spacing: 14) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        viewMode = (viewMode == .list) ? .grid : .list
+                    }
+                } label: {
+                    Image(systemName: modeIconName)
+                }
+                .navBarTint()
+                .accessibilityLabel(modeActionLabel)
+
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        Task { await load() }
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                    }
+                    .navBarTint()
+                    .accessibilityLabel("刷新目录")
+                }
+            }
+        }
+    }
+
+    // MARK: - 弹层
+
+    @ViewBuilder
+    private var fileMenuOverlay: some View {
+        if let menuTarget {
+            SheetOverlay(onDismiss: { self.menuTarget = nil }) {
+                SheetOverlayCard {
+                    Text(menuTarget.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    Text(menuTarget.isDir
+                         ? "文件夹"
+                         : "\(UsbFormat.bytes(menuTarget.size)) · \(menuTarget.timeText)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+
+                    VStack(spacing: 10) {
+                        if menuTarget.isDir {
+                            SheetOverlayButton(title: "打开") {
+                                let target = menuTarget; menuTarget = nil
+                                path.append(target.name)
+                                Task { await load() }
+                            }
+                        } else {
+                            SheetOverlayButton(title: "查看大图") {
+                                let target = menuTarget; menuTarget = nil
+                                Task { await preview(target) }
+                            }
+                            SheetOverlayButton(title: "下载到本地") {
+                                let target = menuTarget; menuTarget = nil
+                                Task { await download(target) }
+                            }
+                        }
+                        SheetOverlayButton(title: "重命名") {
+                            let target = menuTarget; menuTarget = nil
+                            renameTarget = target
+                            renameText = target.name
+                        }
+                        SheetOverlayButton(title: "删除", tint: .red) {
+                            let target = menuTarget; menuTarget = nil
+                            pendingDelete = target
+                        }
+                        SheetOverlayButton(title: "取消") { menuTarget = nil }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var deleteConfirmOverlay: some View {
+        if let pendingDelete {
+            SheetOverlay(onDismiss: { self.pendingDelete = nil }) {
+                SheetOverlayCard {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(pendingDelete.isDir ? "删除这个文件夹？" : "删除这个文件？")
+                            .font(.system(size: 17, weight: .semibold))
+                        Text("将永久删除「\(pendingDelete.name)」\(pendingDelete.isDir ? "及其里面的所有文件" : "")，不可恢复。")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 10) {
+                        SheetOverlayButton(title: "取消") { self.pendingDelete = nil }
+                        SheetOverlayButton(title: "删除", tint: .red) {
+                            let target = pendingDelete; self.pendingDelete = nil
+                            Task { await remove(target) }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-                        VStack(spacing: 10) {
-                            if menuTarget.isDir {
-                                SheetOverlayButton(title: "打开") {
-                                    let target = menuTarget; menuTarget = nil
-                                    path.append(target.name)
-                                    Task { await load() }
-                                }
-                            } else {
-                                SheetOverlayButton(title: "查看大图") {
-                                    let target = menuTarget; menuTarget = nil
-                                    Task { await preview(target) }
-                                }
-                                SheetOverlayButton(title: "下载到本地") {
-                                    let target = menuTarget; menuTarget = nil
-                                    Task { await download(target) }
-                                }
-                            }
-                            SheetOverlayButton(title: "重命名") {
-                                let target = menuTarget; menuTarget = nil
-                                renameTarget = target
-                                renameText = target.name
-                            }
-                            SheetOverlayButton(title: "删除", tint: .red) {
-                                let target = menuTarget; menuTarget = nil
-                                pendingDelete = target
-                            }
-                            SheetOverlayButton(title: "取消") { menuTarget = nil }
-                        }
-                    }
+    @ViewBuilder
+    private var renameOverlay: some View {
+        if let renameTarget {
+            UsbTextInputOverlay(
+                title: "重命名",
+                placeholder: "新名称",
+                text: $renameText,
+                onCancel: { self.renameTarget = nil },
+                onConfirm: {
+                    let target = renameTarget
+                    let newName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.renameTarget = nil
+                    guard !newName.isEmpty else { return }
+                    Task { await rename(target, to: newName) }
                 }
-            }
+            )
         }
-        // 删除二次确认
-        .overlay {
-            if let pendingDelete {
-                SheetOverlay(onDismiss: { self.pendingDelete = nil }) {
-                    SheetOverlayCard {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(pendingDelete.isDir ? "删除这个文件夹？" : "删除这个文件？")
-                                .font(.system(size: 17, weight: .semibold))
-                            Text("将永久删除「\(pendingDelete.name)」\(pendingDelete.isDir ? "及其里面的所有文件" : "")，不可恢复。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        HStack(spacing: 10) {
-                            SheetOverlayButton(title: "取消") { self.pendingDelete = nil }
-                            SheetOverlayButton(title: "删除", tint: .red) {
-                                let target = pendingDelete; self.pendingDelete = nil
-                                Task { await remove(target) }
-                            }
-                        }
-                    }
+    }
+
+    @ViewBuilder
+    private var newFolderOverlay: some View {
+        if showNewFolder {
+            UsbTextInputOverlay(
+                title: "新建文件夹",
+                placeholder: "文件夹名称",
+                text: $newFolderText,
+                onCancel: { showNewFolder = false },
+                onConfirm: {
+                    let name = newFolderText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    showNewFolder = false
+                    guard !name.isEmpty else { return }
+                    Task { await makeFolder(named: name) }
                 }
-            }
+            )
         }
-        // 重命名
-        .overlay {
-            if let renameTarget {
-                UsbTextInputOverlay(
-                    title: "重命名",
-                    placeholder: "新名称",
-                    text: $renameText,
-                    onCancel: { self.renameTarget = nil },
-                    onConfirm: {
-                        let target = renameTarget
-                        let newName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        self.renameTarget = nil
-                        guard !newName.isEmpty else { return }
-                        Task { await rename(target, to: newName) }
-                    }
-                )
-            }
+    }
+
+    @ViewBuilder
+    private var toastOverlay: some View {
+        if let toastText {
+            Text(toastText)
+                .font(.system(size: 13, weight: .medium))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, 24)
+                .transition(.opacity)
         }
-        // 新建文件夹
-        .overlay {
-            if showNewFolder {
-                UsbTextInputOverlay(
-                    title: "新建文件夹",
-                    placeholder: "文件夹名称",
-                    text: $newFolderText,
-                    onCancel: { showNewFolder = false },
-                    onConfirm: {
-                        let name = newFolderText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        showNewFolder = false
-                        guard !name.isEmpty else { return }
-                        Task { await makeFolder(named: name) }
-                    }
-                )
-            }
-        }
-        // 轻提示
-        .overlay(alignment: .bottom) {
-            if let toastText {
-                Text(toastText)
-                    .font(.system(size: 13, weight: .medium))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.bottom, 24)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: toastText != nil)
     }
 
     // MARK: - 存储卡
