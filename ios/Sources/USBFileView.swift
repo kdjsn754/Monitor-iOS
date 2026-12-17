@@ -197,30 +197,30 @@ struct USBFileView: View {
                     VStack(spacing: 10) {
                         if menuTarget.isDir {
                             SheetOverlayButton(title: "打开") {
-                                let target = menuTarget; menuTarget = nil
+                                let target = menuTarget; self.menuTarget = nil
                                 path.append(target.name)
                                 Task { await load() }
                             }
                         } else {
                             SheetOverlayButton(title: "查看大图") {
-                                let target = menuTarget; menuTarget = nil
+                                let target = menuTarget; self.menuTarget = nil
                                 Task { await preview(target) }
                             }
                             SheetOverlayButton(title: "下载到本地") {
-                                let target = menuTarget; menuTarget = nil
+                                let target = menuTarget; self.menuTarget = nil
                                 Task { await download(target) }
                             }
                         }
                         SheetOverlayButton(title: "重命名") {
-                            let target = menuTarget; menuTarget = nil
+                            let target = menuTarget; self.menuTarget = nil
                             renameTarget = target
                             renameText = target.name
                         }
                         SheetOverlayButton(title: "删除", tint: .red) {
-                            let target = menuTarget; menuTarget = nil
+                            let target = menuTarget; self.menuTarget = nil
                             pendingDelete = target
                         }
-                        SheetOverlayButton(title: "取消") { menuTarget = nil }
+                        SheetOverlayButton(title: "取消") { self.menuTarget = nil }
                     }
                 }
             }
