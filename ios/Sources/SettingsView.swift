@@ -451,6 +451,23 @@ struct SettingsView: View {
 
                 CardRule(leading: 44)
 
+                // v3.11.0：U 盘文件管理（用户 2026-12-17 要求「管 Router 上插的 U 盘/移动硬盘」）。
+                // 列表/网格切换、看大图、下载（密文自动解密）、重命名、新建文件夹、删除。
+                NavigationLink {
+                    USBFileView()
+                } label: {
+                    settingsNavRow(
+                        title: "U 盘文件",
+                        subtitle: "浏览、下载、管理路由器上的 U 盘文件",
+                        icon: "externaldrive.fill",
+                        tint: .blue,
+                        badge: nil
+                    )
+                }
+                .buttonStyle(.plain)
+
+                CardRule(leading: 44)
+
                 rebootControlRow
             }
         }
