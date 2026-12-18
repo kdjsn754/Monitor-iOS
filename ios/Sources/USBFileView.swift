@@ -453,8 +453,11 @@ struct USBFileView: View {
     @State private var loadingThumbKey: String?
     @State private var thumbnailTask: Task<Void, Never>?
 
-    // 传输进度与原生 QuickLook 预览状态
+    // 传输进度与媒体缩放转场查看状态
+    @Namespace private var mediaZoomNamespace
     @State private var transfer: USBTransferState?
+    @State private var imageViewerRequest: USBImageViewerRequest?
+    @State private var videoViewerRequest: USBVideoViewerRequest?
     @State private var previewPayload: USBPreviewPayload?
 
     // 弹窗与上传
@@ -568,7 +571,37 @@ struct USBFileView: View {
             guard !Task.isCancelled else { return }
             await loadDirectory()
         }
-        // 交互式 .sheet 承载原生 QLPreviewController（支持图片/视频原生查看播放 + 丝滑手势下滑退出）
+        // 图片缩放转场全屏查看器（对齐 SMB-IOS：从缩略图长出、单指下滑缩回原格子）
+        .fullScreenCover(item: $imageViewerRequest) { req in
+            USBZoomImageViewer(
+                entries: req.entries,
+                startIndex: req.startIndex,
+                zoomNamespace: mediaZoomNamespace,
+                initialThumbnail: { entryID in
+                    if let hit = items.first(where: { $0.id == entryID }) {
+                        return thumbnails[thumbnailCacheKey(for: hit)]
+                    }
+                    return nil
+                },
+                loadImageData: { entry in
+                    try await loadDecryptedImageData(for: entry)
+                },
+                onShare: { entry, data in
+                    shareRawData(data, fileName: entry.playbackFileName, subject: entry.name)
+                }
+            )
+        }
+        // 视频缩放转场全屏播放器（单指下滑缩回视频格子退出）
+        .fullScreenCover(item: $videoViewerRequest) { req in
+            USBZoomVideoViewer(
+                request: req,
+                zoomNamespace: mediaZoomNamespace,
+                onShare: { url, title in
+                    USBSharePresenter.present([url], subject: title)
+                }
+            )
+        }
+        // 其他文档/音频使用交互式 .sheet 承载原生 QLPreviewController
         .sheet(item: $previewPayload) { payload in
             USBNativeQuickLookSheet(url: payload.url, title: payload.title)
                 .ignoresSafeArea()
@@ -994,6 +1027,9 @@ struct USBFileView: View {
                                 lineWidth: isSelected ? 2.2 : 0.6
                             )
                     }
+                    .matchedTransitionSource(id: item.id, in: mediaZoomNamespace) { source in
+                        source.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
                 }
                 .buttonStyle(.plain)
                 .contextMenu { itemContextMenu(for: item) }
@@ -1036,6 +1072,9 @@ struct USBFileView: View {
                         }
                     }
                     .frame(width: 42, height: 42)
+                    .matchedTransitionSource(id: item.id, in: mediaZoomNamespace) { source in
+                        source.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
@@ -1431,7 +1470,75 @@ struct USBFileView: View {
     }
 
     private func openItem(_ item: USBFileItem) {
-        Task { await openQuickLook(item) }
+        switch item.kind {
+        case .image:
+            let images = displayedItems.filter { $0.kind == .image }
+            guard let startIdx = images.firstIndex(of: item) else { return }
+            let entries = images.map {
+                USBViewerEntry(
+                    id: $0.id,
+                    name: $0.name,
+                    size: $0.size,
+                    mtime: $0.mtime,
+                    encrypted: $0.encrypted,
+                    playbackFileName: $0.playbackFileName
+                )
+            }
+            imageViewerRequest = USBImageViewerRequest(entries: entries, startIndex: startIdx)
+        case .video:
+            Task { await openVideo(item) }
+        default:
+            Task { await openQuickLook(item) }
+        }
+    }
+
+    private func loadDecryptedImageData(for entry: USBViewerEntry) async throws -> Data {
+        let baseDir = FileManager.default.temporaryDirectory.appendingPathComponent("usb-cache", isDirectory: true)
+        let keySig = "\(absDir)/\(entry.name)#\(entry.size)#\(entry.mtime)"
+        let hashHex = SHA256.hash(data: Data(keySig.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let itemDir = baseDir.appendingPathComponent(hashHex, isDirectory: true)
+        let safeName = entry.playbackFileName.replacingOccurrences(of: "/", with: "_")
+        let cachedURL = itemDir.appendingPathComponent(safeName)
+
+        if let cached = try? Data(contentsOf: cachedURL), !cached.isEmpty {
+            return cached
+        }
+
+        let remotePath = absDir + "/" + entry.name
+        let cmd = "cat \(Self.shQuote(remotePath)) 2>/dev/null"
+        let raw = try await model.executeData(cmd, timeout: 120)
+        guard !raw.isEmpty else {
+            throw AppError.message("图片内容为空")
+        }
+        let key = cryptoKey
+        let plain = try await Task.detached(priority: .userInitiated) {
+            let (data, _, _) = try USBAGW1Crypto.decryptDataIfNeeded(raw, key: key)
+            return data
+        }.value
+
+        try? FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
+        try? plain.write(to: cachedURL, options: .atomic)
+        return plain
+    }
+
+    private func shareRawData(_ data: Data, fileName: String, subject: String) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("usb-share", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(fileName.replacingOccurrences(of: "/", with: "_"))
+        try? data.write(to: url, options: .atomic)
+        USBSharePresenter.present([url], subject: subject)
+    }
+
+    private func openVideo(_ item: USBFileItem) async {
+        actionError = nil
+        do {
+            let url = try await downloadAndDecryptToTemp(item, title: "正在加载视频")
+            videoViewerRequest = USBVideoViewerRequest(sourceID: item.id, url: url, title: item.name)
+        } catch is CancellationError {
+            return
+        } catch {
+            actionError = "视频加载失败：\(error.localizedDescription)"
+        }
     }
 
     // MARK: - 路由器命令与数据读写
