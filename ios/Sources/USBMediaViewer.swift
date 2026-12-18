@@ -26,7 +26,140 @@ struct USBVideoViewerRequest: Identifiable {
     let title: String
 }
 
-// MARK: - 缩放转场全屏图片查看器（对齐 SMB-IOS：照片 App 同款从缩略图长出/单指下滑缩回原格子）
+// MARK: - 移除缩放转场自带的双指捏合退出手势（保留单指下滑退出，移植自 SMB-IOS）
+
+private struct USBPinchDismissDisabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController {
+        USBPinchGuardHost()
+    }
+
+    func updateUIViewController(_ vc: UIViewController, context: Context) {
+        USBPinchDismissGuard.shared.attach(vc)
+    }
+}
+
+private final class USBPinchGuardHost: UIViewController {
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        USBPinchDismissGuard.shared.enforce()
+    }
+}
+
+@MainActor
+private final class USBPinchDismissGuard: NSObject, UIGestureRecognizerDelegate {
+    static let shared = USBPinchDismissGuard()
+
+    private static let targetClassNames: Set<String> = ["_UITransformGestureRecognizer"]
+    private static let pollInterval: UInt64 = 250_000_000
+
+    private weak var host: UIViewController?
+    private var pollTask: Task<Void, Never>?
+    private weak var probe: UIGestureRecognizer?
+    private var sweepQueued = false
+
+    func attach(_ vc: UIViewController) {
+        host = vc
+        enforce()
+        startPollingIfNeeded()
+    }
+
+    func enforce() {
+        _ = sweep()
+    }
+
+    private func startPollingIfNeeded() {
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self] in
+            while true {
+                guard let self else { return }
+                guard self.host != nil else {
+                    self.pollTask = nil
+                    self.teardownProbe()
+                    return
+                }
+                _ = self.sweep()
+                do {
+                    try await Task.sleep(nanoseconds: Self.pollInterval)
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        MainActor.assumeIsolated {
+            self.sweep()
+            guard !self.sweepQueued else { return }
+            self.sweepQueued = true
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.sweepQueued = false
+                    _ = self.sweep()
+                }
+            }
+        }
+        return false
+    }
+
+    private func installProbe(on window: UIWindow) {
+        if let probe, probe.view?.window === window { return }
+        teardownProbe()
+        let recognizer = UIGestureRecognizer(target: nil, action: nil)
+        recognizer.delegate = self
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesBegan = false
+        recognizer.delaysTouchesEnded = false
+        window.addGestureRecognizer(recognizer)
+        probe = recognizer
+    }
+
+    private func teardownProbe() {
+        if let probe {
+            probe.view?.removeGestureRecognizer(probe)
+        }
+        probe = nil
+        sweepQueued = false
+    }
+
+    @discardableResult
+    private func sweep() -> Bool {
+        guard let window = resolveWindow() else { return false }
+        installProbe(on: window)
+        return Self.remove(from: window)
+    }
+
+    private func resolveWindow() -> UIWindow? {
+        if let window = host?.view.window { return window }
+        return UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .first
+    }
+
+    @discardableResult
+    private static func remove(from view: UIView) -> Bool {
+        var found = false
+        if let gestures = view.gestureRecognizers {
+            for gesture in gestures where isPinchDismiss(gesture) {
+                view.removeGestureRecognizer(gesture)
+                found = true
+            }
+        }
+        for subview in view.subviews where remove(from: subview) {
+            found = true
+        }
+        return found
+    }
+
+    private static func isPinchDismiss(_ gesture: UIGestureRecognizer) -> Bool {
+        let name = String(describing: type(of: gesture))
+        if targetClassNames.contains(name) { return true }
+        return name.contains("TransformGestureRecognizer")
+    }
+}
+
+// MARK: - 缩放转场全屏图片查看器（对齐 SMB-IOS）
 
 struct USBZoomImageViewer: View {
     let entries: [USBViewerEntry]
@@ -74,6 +207,11 @@ struct USBZoomImageViewer: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
+            // 移除系统缩放转场自带的捏合退出识别器，保留单指下滑退出
+            USBPinchDismissDisabler()
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+
             GeometryReader { proxy in
                 let size = CGSize(width: max(proxy.size.width, 1), height: max(proxy.size.height, 1))
                 if !entries.isEmpty {
@@ -114,8 +252,11 @@ struct USBZoomImageViewer: View {
             }
         }
         .navigationTransition(.zoom(sourceID: currentSourceID, in: zoomNamespace))
+        .onChange(of: index) { _, _ in
+            USBPinchDismissGuard.shared.enforce()
+        }
         .onAppear {
-            // 画面从格子缩放长到位后再淡入浮层（与照片 App 和 SMB-IOS 一致）
+            USBPinchDismissGuard.shared.enforce()
             Task {
                 try? await Task.sleep(for: .milliseconds(260))
                 if !chromeTouched {
@@ -214,7 +355,7 @@ struct USBZoomImageViewer: View {
     }
 }
 
-// MARK: - UIKit 双层 UIScrollView 分页 + 缩放器（与 SMB-IOS ZoomablePager 同架构）
+// MARK: - UIKit 双层 UIScrollView 分页 + 精确缩放居中（完全对齐 SMB-IOS PhotoPageView）
 
 private struct USBZoomablePagerView: UIViewRepresentable {
     let entries: [USBViewerEntry]
@@ -223,167 +364,268 @@ private struct USBZoomablePagerView: UIViewRepresentable {
     let loadImageData: (USBViewerEntry) async throws -> Data
     let onSingleTap: () -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
+    func makeUIView(context: Context) -> USBPagerHostView {
+        let view = USBPagerHostView()
+        view.configure(
+            entries: entries,
+            initialThumbnail: initialThumbnail,
+            loadImageData: loadImageData
+        )
+        view.prepare(startAt: index)
+        return view
     }
 
-    func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
-        scroll.isPagingEnabled = true
-        scroll.showsHorizontalScrollIndicator = false
-        scroll.showsVerticalScrollIndicator = false
-        scroll.alwaysBounceVertical = false
-        scroll.alwaysBounceHorizontal = entries.count > 1
-        scroll.contentInsetAdjustmentBehavior = .never
-        scroll.backgroundColor = .clear
-        scroll.delegate = context.coordinator
-        context.coordinator.pagerScroll = scroll
-        return scroll
-    }
-
-    func updateUIView(_ scroll: UIScrollView, context: Context) {
-        let coord = context.coordinator
-        coord.parent = self
-        scroll.alwaysBounceHorizontal = entries.count > 1
-        coord.layoutPagesIfNeeded(in: scroll)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        var parent: USBZoomablePagerView
-        weak var pagerScroll: UIScrollView?
-        private var pages: [Int: USBZoomPageView] = [:]
-        private var lastSize: CGSize = .zero
-        private var didInitialScroll = false
-
-        init(parent: USBZoomablePagerView) {
-            self.parent = parent
+    func updateUIView(_ uiView: USBPagerHostView, context: Context) {
+        uiView.configure(
+            entries: entries,
+            initialThumbnail: initialThumbnail,
+            loadImageData: loadImageData
+        )
+        uiView.onSingleTap = onSingleTap
+        uiView.onPageChanged = { page in
+            if index != page { index = page }
         }
-
-        func layoutPagesIfNeeded(in scroll: UIScrollView) {
-            let size = scroll.bounds.size
-            guard size.width > 1, size.height > 1 else { return }
-
-            let sizeChanged = abs(size.width - lastSize.width) > 0.5 || abs(size.height - lastSize.height) > 0.5
-            if sizeChanged {
-                lastSize = size
-                scroll.contentSize = CGSize(width: size.width * CGFloat(parent.entries.count), height: size.height)
-                for (i, page) in pages {
-                    page.frame = CGRect(x: CGFloat(i) * size.width, y: 0, width: size.width, height: size.height)
-                    page.resetZoomForLayout()
-                }
-                scroll.contentOffset = CGPoint(x: CGFloat(parent.index) * size.width, y: 0)
-                didInitialScroll = true
-            } else if !didInitialScroll {
-                scroll.contentOffset = CGPoint(x: CGFloat(parent.index) * size.width, y: 0)
-                didInitialScroll = true
-            }
-
-            ensureVisiblePages(around: parent.index, in: scroll, pageSize: size)
-        }
-
-        private func ensureVisiblePages(around center: Int, in scroll: UIScrollView, pageSize: CGSize) {
-            let count = parent.entries.count
-            guard count > 0 else { return }
-            let keep = Set((max(0, center - 1)...min(count - 1, center + 1)))
-
-            for (i, page) in pages where !keep.contains(i) {
-                page.cancelLoad()
-                page.removeFromSuperview()
-                pages.removeValue(forKey: i)
-            }
-
-            for i in keep where pages[i] == nil {
-                let entry = parent.entries[i]
-                let page = USBZoomPageView(
-                    frame: CGRect(x: CGFloat(i) * pageSize.width, y: 0, width: pageSize.width, height: pageSize.height)
-                )
-                page.onZoomingStateChange = { [weak scroll] isZooming in
-                    scroll?.isScrollEnabled = !isZooming
-                }
-                page.onSingleTap = { [weak self] in
-                    self?.parent.onSingleTap()
-                }
-                scroll.addSubview(page)
-                pages[i] = page
-
-                if let thumb = parent.initialThumbnail(entry.id) {
-                    page.setImage(thumb, isPlaceholder: true)
-                }
-                page.startLoad { [weak self] in
-                    guard let self else { throw CancellationError() }
-                    return try await self.parent.loadImageData(entry)
-                }
-            }
-        }
-
-        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            syncIndex(from: scrollView)
-        }
-
-        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            if !decelerate { syncIndex(from: scrollView) }
-        }
-
-        private func syncIndex(from scrollView: UIScrollView) {
-            let width = scrollView.bounds.width
-            guard width > 1 else { return }
-            let next = min(max(0, Int(round(scrollView.contentOffset.x / width))), parent.entries.count - 1)
-            if next != parent.index {
-                for (i, page) in pages where i != next {
-                    page.resetZoom()
-                }
-                parent.index = next
-            }
-            ensureVisiblePages(around: next, in: scrollView, pageSize: scrollView.bounds.size)
-        }
+        uiView.applyExternalIndex(index)
     }
 }
 
 @MainActor
-private final class USBZoomPageView: UIScrollView, UIScrollViewDelegate {
-    private let imageView = UIImageView()
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let errorLabel = UILabel()
-    private var loadTask: Task<Void, Never>?
+private final class USBPagerHostView: UIView, UIScrollViewDelegate {
+    private let pager = UIScrollView()
+    private var pages: [Int: USBPhotoPageView] = [:]
 
-    var onZoomingStateChange: ((Bool) -> Void)?
+    private var entries: [USBViewerEntry] = []
+    private var initialThumbnail: ((String) -> UIImage?)?
+    private var loadImageData: ((USBViewerEntry) async throws -> Data)?
+
+    var onPageChanged: ((Int) -> Void)?
     var onSingleTap: (() -> Void)?
+
+    private(set) var currentIndex = 0
+    private var laidOutSize: CGSize = .zero
+    private var prepared = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        delegate = self
-        minimumZoomScale = 1.0
-        maximumZoomScale = 6.0
-        showsHorizontalScrollIndicator = false
-        showsVerticalScrollIndicator = false
-        bouncesZoom = true
-        contentInsetAdjustmentBehavior = .never
         backgroundColor = .clear
+        isOpaque = false
+
+        pager.backgroundColor = .clear
+        pager.isPagingEnabled = true
+        pager.showsHorizontalScrollIndicator = false
+        pager.showsVerticalScrollIndicator = false
+        pager.alwaysBounceHorizontal = false
+        pager.alwaysBounceVertical = false
+        pager.isDirectionalLockEnabled = true
+        pager.contentInsetAdjustmentBehavior = .never
+        pager.delaysContentTouches = false
+        pager.canCancelContentTouches = true
+        pager.scrollsToTop = false
+        pager.delegate = self
+        addSubview(pager)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(
+        entries: [USBViewerEntry],
+        initialThumbnail: @escaping (String) -> UIImage?,
+        loadImageData: @escaping (USBViewerEntry) async throws -> Data
+    ) {
+        self.entries = entries
+        self.initialThumbnail = initialThumbnail
+        self.loadImageData = loadImageData
+    }
+
+    func prepare(startAt index: Int) {
+        guard !prepared else { return }
+        prepared = true
+        guard !entries.isEmpty else { return }
+        currentIndex = min(max(0, index), entries.count - 1)
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = bounds.size
+        guard size.width > 1, size.height > 1, !entries.isEmpty else { return }
+
+        if size != laidOutSize {
+            let resized = laidOutSize != .zero
+            laidOutSize = size
+            pager.frame = bounds
+            pager.contentSize = CGSize(width: size.width * CGFloat(entries.count), height: size.height)
+            for (i, page) in pages {
+                page.frame = CGRect(x: CGFloat(i) * size.width, y: 0, width: size.width, height: size.height)
+                if resized { page.resetZoomForResize() }
+            }
+            pager.setContentOffset(CGPoint(x: CGFloat(currentIndex) * size.width, y: 0), animated: false)
+        }
+        ensurePages(around: currentIndex)
+    }
+
+    private func ensurePages(around page: Int) {
+        guard !entries.isEmpty, laidOutSize.width > 1 else { return }
+
+        let first = max(0, page - 1)
+        let last = min(entries.count - 1, page + 1)
+        if first <= last {
+            for i in first...last where pages[i] == nil {
+                let entry = entries[i]
+                let view = USBPhotoPageView(
+                    entry: entry,
+                    placeholder: initialThumbnail?(entry.id),
+                    loader: { [weak self] in
+                        guard let self, let fn = self.loadImageData else { throw CancellationError() }
+                        return try await fn(entry)
+                    }
+                )
+                view.frame = CGRect(x: CGFloat(i) * laidOutSize.width, y: 0, width: laidOutSize.width, height: laidOutSize.height)
+                view.onTap = { [weak self] in self?.onSingleTap?() }
+                view.onZoomBegin = { [weak self] in
+                    self?.pager.isScrollEnabled = false
+                }
+                view.onZoomEnd = { [weak self] zoomed in
+                    self?.pager.isScrollEnabled = !zoomed
+                }
+                pager.addSubview(view)
+                pages[i] = view
+            }
+        }
+
+        let stale = pages.keys.filter { abs($0 - page) > 3 }
+        for i in stale {
+            guard let p = pages.removeValue(forKey: i) else { continue }
+            p.tearDown()
+            p.removeFromSuperview()
+        }
+    }
+
+    func applyExternalIndex(_ external: Int) {
+        guard prepared, entries.indices.contains(external),
+              external != currentIndex,
+              !pager.isTracking, !pager.isDragging, !pager.isDecelerating else { return }
+        currentIndex = external
+        ensurePages(around: external)
+        pager.setContentOffset(CGPoint(x: CGFloat(external) * laidOutSize.width, y: 0), animated: false)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === pager, laidOutSize.width > 1, !entries.isEmpty else { return }
+        let raw = Int((scrollView.contentOffset.x / laidOutSize.width).rounded())
+        let page = min(max(0, raw), entries.count - 1)
+        guard page != currentIndex else { return }
+        currentIndex = page
+        ensurePages(around: page)
+        onPageChanged?(page)
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { settlePage() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        settlePage()
+    }
+
+    private func settlePage() {
+        for (i, page) in pages where i != currentIndex {
+            page.resetZoom()
+        }
+        pager.isScrollEnabled = true
+    }
+}
+
+private final class USBZoomScrollView: UIScrollView {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer, zoomScale <= 1.001 {
+            let reachable = CGSize(
+                width: contentSize.width + contentInset.left + contentInset.right,
+                height: contentSize.height + contentInset.top + contentInset.bottom
+            )
+            if reachable.width <= bounds.width + 0.5, reachable.height <= bounds.height + 0.5 {
+                return false
+            }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}
+
+@MainActor
+private final class USBPhotoPageView: UIView, UIScrollViewDelegate {
+    private let scrollView = USBZoomScrollView()
+    private let zoomView = UIView()
+    private let placeholderView = UIImageView()
+    private let imageView = UIImageView()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let failureView = UILabel()
+
+    private let entry: USBViewerEntry
+    private let loader: () async throws -> Data
+    private var loadTask: Task<Void, Never>?
+    private var laidOutSize: CGSize = .zero
+
+    var onTap: (() -> Void)?
+    var onZoomBegin: (() -> Void)?
+    var onZoomEnd: ((Bool) -> Void)?
+
+    init(entry: USBViewerEntry, placeholder: UIImage?, loader: @escaping () async throws -> Data) {
+        self.entry = entry
+        self.loader = loader
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        isOpaque = false
+        clipsToBounds = true
+
+        zoomView.backgroundColor = .clear
+        placeholderView.contentMode = .scaleAspectFit
+        placeholderView.backgroundColor = .clear
+        placeholderView.isOpaque = false
+        placeholderView.image = placeholder
 
         imageView.contentMode = .scaleAspectFit
-        imageView.clipsToBounds = true
-        addSubview(imageView)
+        imageView.backgroundColor = .clear
+        imageView.alpha = 0
+
+        scrollView.backgroundColor = .clear
+        scrollView.delegate = self
+        scrollView.minimumZoomScale = 1
+        scrollView.maximumZoomScale = 6
+        scrollView.bouncesZoom = true
+        scrollView.bounces = true
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.delaysContentTouches = false
+
+        addSubview(scrollView)
+        scrollView.addSubview(zoomView)
+        zoomView.addSubview(placeholderView)
+        zoomView.addSubview(imageView)
 
         spinner.color = .white
         spinner.hidesWhenStopped = true
         addSubview(spinner)
 
-        errorLabel.textColor = UIColor.white.withAlphaComponent(0.75)
-        errorLabel.font = .systemFont(ofSize: 13)
-        errorLabel.textAlignment = .center
-        errorLabel.numberOfLines = 0
-        errorLabel.isHidden = true
-        addSubview(errorLabel)
+        failureView.text = "图片加载失败"
+        failureView.textColor = UIColor.white.withAlphaComponent(0.75)
+        failureView.font = .preferredFont(forTextStyle: .footnote)
+        failureView.textAlignment = .center
+        failureView.isHidden = true
+        addSubview(failureView)
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
-        addGestureRecognizer(doubleTap)
-
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
         singleTap.numberOfTapsRequired = 1
         singleTap.require(toFail: doubleTap)
-        addGestureRecognizer(singleTap)
+        scrollView.addGestureRecognizer(doubleTap)
+        scrollView.addGestureRecognizer(singleTap)
+
+        startLoading()
     }
 
     @available(*, unavailable)
@@ -391,109 +633,147 @@ private final class USBZoomPageView: UIScrollView, UIScrollViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let resized = laidOutSize != .zero && laidOutSize != bounds.size
+        laidOutSize = bounds.size
+        scrollView.frame = bounds
+        if resized {
+            scrollView.zoomScale = 1
+            scrollView.contentInset = .zero
+        }
+        layoutContentIfPossible()
+        centerContent()
         spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        errorLabel.frame = bounds.insetBy(dx: 28, dy: 40)
-        if zoomScale <= 1.001 {
-            imageView.frame = bounds
-            contentSize = bounds.size
-        } else {
-            centerImageView()
+        failureView.frame = CGRect(x: 24, y: bounds.midY - 12, width: bounds.width - 48, height: 24)
+    }
+
+    private var displayedImageSize: CGSize? {
+        (imageView.image ?? placeholderView.image)?.size
+    }
+
+    /// 关键：zoomView 尺寸严格等于图片 aspectFit 后的实际尺寸，原点固定 (0,0)，居中全由 contentInset 负责。
+    private func layoutContentIfPossible() {
+        guard scrollView.zoomScale <= 1.001 else { return }
+        let container = scrollView.bounds.size
+        guard container.width > 1, container.height > 1 else { return }
+
+        var fitted = container
+        if let size = displayedImageSize, size.width > 1, size.height > 1 {
+            let factor = min(container.width / size.width, container.height / size.height)
+            fitted = CGSize(width: max(1, size.width * factor), height: max(1, size.height * factor))
+        }
+        zoomView.transform = .identity
+        zoomView.frame = CGRect(origin: .zero, size: fitted)
+        scrollView.contentSize = fitted
+        placeholderView.frame = zoomView.bounds
+        imageView.frame = zoomView.bounds
+    }
+
+    private func centerContent() {
+        let scale = scrollView.zoomScale
+        let scaled = CGSize(
+            width: zoomView.bounds.width * scale,
+            height: zoomView.bounds.height * scale
+        )
+        let slackX = max(0, (scrollView.bounds.width - scaled.width) / 2)
+        let slackY = max(0, (scrollView.bounds.height - scaled.height) / 2)
+        let inset = UIEdgeInsets(top: slackY, left: slackX, bottom: slackY, right: slackX)
+        if scrollView.contentInset != inset {
+            scrollView.contentInset = inset
         }
     }
 
-    func setImage(_ image: UIImage, isPlaceholder: Bool) {
-        imageView.image = image
-        errorLabel.isHidden = true
-        if !isPlaceholder {
-            spinner.stopAnimating()
-        }
-    }
-
-    func startLoad(_ loader: @escaping () async throws -> Data) {
-        loadTask?.cancel()
-        if imageView.image == nil {
+    private func startLoading() {
+        if placeholderView.image == nil {
             spinner.startAnimating()
         }
-        loadTask = Task {
+        loadTask = Task { [weak self] in
+            guard let self else { return }
             do {
-                let data = try await loader()
+                let data = try await self.loader()
                 guard !Task.isCancelled else { return }
-                if let img = UIImage(data: data) {
-                    setImage(img, isPlaceholder: false)
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    UIImage(data: data)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.spinner.stopAnimating()
+                if let img = decoded {
+                    self.imageView.image = img
+                    self.layoutContentIfPossible()
+                    self.centerContent()
+                    UIView.animate(withDuration: 0.16) {
+                        self.imageView.alpha = 1
+                    }
                 } else {
-                    spinner.stopAnimating()
-                    errorLabel.text = "无法解码此图片"
-                    errorLabel.isHidden = false
+                    self.failureView.isHidden = false
                 }
             } catch is CancellationError {
                 return
             } catch {
-                spinner.stopAnimating()
-                errorLabel.text = "加载失败：\(error.localizedDescription)"
-                errorLabel.isHidden = false
+                self.spinner.stopAnimating()
+                if self.placeholderView.image == nil {
+                    self.failureView.isHidden = false
+                }
             }
         }
     }
 
-    func cancelLoad() {
+    func tearDown() {
         loadTask?.cancel()
         loadTask = nil
     }
 
     func resetZoom() {
-        if zoomScale > 1.001 {
-            setZoomScale(1.0, animated: false)
+        if scrollView.zoomScale > 1.001 {
+            scrollView.setZoomScale(1, animated: false)
+            layoutContentIfPossible()
+            centerContent()
         }
     }
 
-    func resetZoomForLayout() {
-        setZoomScale(1.0, animated: false)
-        imageView.frame = bounds
-        contentSize = bounds.size
+    func resetZoomForResize() {
+        scrollView.setZoomScale(1, animated: false)
+        scrollView.contentInset = .zero
+        layoutContentIfPossible()
+        centerContent()
     }
 
     @objc private func handleSingleTap() {
-        onSingleTap?()
+        onTap?()
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-        if zoomScale > 1.05 {
-            setZoomScale(1.0, animated: true)
-        } else {
-            let point = gesture.location(in: imageView)
-            let targetScale: CGFloat = 2.6
-            let w = bounds.width / targetScale
-            let h = bounds.height / targetScale
-            let rect = CGRect(x: point.x - w / 2, y: point.y - h / 2, width: w, height: h)
-            zoom(to: rect, animated: true)
+        if scrollView.zoomScale > 1.01 {
+            scrollView.setZoomScale(1, animated: true)
+            return
         }
+        let point = gesture.location(in: zoomView)
+        let target: CGFloat = 2.5
+        let w = max(1, scrollView.bounds.width / target)
+        let h = max(1, scrollView.bounds.height / target)
+        let rect = CGRect(x: point.x - w / 2, y: point.y - h / 2, width: w, height: h)
+        scrollView.zoom(to: rect, animated: true)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-        imageView
+        zoomView
     }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
-        onZoomingStateChange?(true)
-    }
-
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        onZoomingStateChange?(scale > 1.01)
-        centerImageView()
+        onZoomBegin?()
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        centerImageView()
+        centerContent()
     }
 
-    private func centerImageView() {
-        let offsetX = max((bounds.width - contentSize.width) * 0.5, 0)
-        let offsetY = max((bounds.height - contentSize.height) * 0.5, 0)
-        imageView.center = CGPoint(x: contentSize.width * 0.5 + offsetX, y: contentSize.height * 0.5 + offsetY)
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        centerContent()
+        onZoomEnd?(scale > 1.01)
     }
 }
 
-// MARK: - 缩放转场全屏原生视频播放器（同样支持单指下滑缩回原格子退出）
+// MARK: - 缩放转场全屏原生视频播放器（保留单指下滑缩回原格子退出）
 
 struct USBZoomVideoViewer: View {
     let request: USBVideoViewerRequest
@@ -508,6 +788,10 @@ struct USBZoomVideoViewer: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+
+            USBPinchDismissDisabler()
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
 
             if let player {
                 VideoPlayer(player: player)
@@ -584,6 +868,7 @@ struct USBZoomVideoViewer: View {
         }
         .navigationTransition(.zoom(sourceID: request.sourceID, in: zoomNamespace))
         .onAppear {
+            USBPinchDismissGuard.shared.enforce()
             let p = AVPlayer(url: request.url)
             player = p
             p.play()
