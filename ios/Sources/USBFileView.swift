@@ -423,15 +423,36 @@ private struct USBTransferState: Equatable {
 
 struct USBFileView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    /// 当前页面代表的目录路径（根目录为空数组，每进一层子目录 push 一个新的 USBFileView，
+    /// 从而让 iOS 屏幕左边缘右滑返回与左上角返回按钮原生支持一层一层逐级退回）。
+    private let path: [String]
 
     // 目录与存储状态
-    @State private var mount: String = ""
-    @State private var fingerprint: String = ""
-    @State private var dfTotalBytes: Int64 = 0
-    @State private var dfUsedBytes: Int64 = 0
-    @State private var dfAvailBytes: Int64 = 0
-    @State private var path: [String] = []
+    @State private var mount: String
+    @State private var fingerprint: String
+    @State private var dfTotalBytes: Int64
+    @State private var dfUsedBytes: Int64
+    @State private var dfAvailBytes: Int64
     @State private var items: [USBFileItem] = []
+    @State private var pushedFolder: String?
+
+    init(
+        path: [String] = [],
+        initialMount: String = "",
+        initialFingerprint: String = "",
+        initialTotalBytes: Int64 = 0,
+        initialUsedBytes: Int64 = 0,
+        initialAvailBytes: Int64 = 0
+    ) {
+        self.path = path
+        _mount = State(initialValue: initialMount)
+        _fingerprint = State(initialValue: initialFingerprint)
+        _dfTotalBytes = State(initialValue: initialTotalBytes)
+        _dfUsedBytes = State(initialValue: initialUsedBytes)
+        _dfAvailBytes = State(initialValue: initialAvailBytes)
+    }
 
     // 加载与筛选排序
     @State private var loading = true
@@ -565,6 +586,16 @@ struct USBFileView: View {
             thumbnailTask?.cancel()
             thumbnailTask = nil
             model.popSecondarySuspend()
+        }
+        .navigationDestination(item: $pushedFolder) { folder in
+            USBFileView(
+                path: path + [folder],
+                initialMount: mount,
+                initialFingerprint: fingerprint,
+                initialTotalBytes: dfTotalBytes,
+                initialUsedBytes: dfUsedBytes,
+                initialAvailBytes: dfAvailBytes
+            )
         }
         .task {
             try? await Task.sleep(for: .milliseconds(160))
@@ -835,24 +866,19 @@ struct USBFileView: View {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 5) {
-                            Button {
-                                navigateTo(depth: 0)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "internaldrive")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text("根目录")
-                                        .font(.system(size: 12.5, weight: path.isEmpty ? .semibold : .medium))
-                                }
-                                .foregroundStyle(path.isEmpty ? .blue : .secondary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule()
-                                        .fill(path.isEmpty ? Color.blue.opacity(0.14) : Color.primary.opacity(0.07))
-                                )
+                            HStack(spacing: 4) {
+                                Image(systemName: "internaldrive")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("根目录")
+                                    .font(.system(size: 12.5, weight: path.isEmpty ? .semibold : .medium))
                             }
-                            .buttonStyle(.plain)
+                            .foregroundStyle(path.isEmpty ? .blue : .secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule()
+                                    .fill(path.isEmpty ? Color.blue.opacity(0.14) : Color.primary.opacity(0.07))
+                            )
 
                             ForEach(Array(path.enumerated()), id: \.offset) { idx, seg in
                                 Image(systemName: "chevron.right")
@@ -860,21 +886,16 @@ struct USBFileView: View {
                                     .foregroundStyle(.tertiary)
 
                                 let isLast = idx == path.count - 1
-                                Button {
-                                    navigateTo(depth: idx + 1)
-                                } label: {
-                                    Text(seg)
-                                        .font(.system(size: 12.5, weight: isLast ? .semibold : .medium))
-                                        .foregroundStyle(isLast ? .blue : .secondary)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(
-                                            Capsule()
-                                                .fill(isLast ? Color.blue.opacity(0.14) : Color.primary.opacity(0.07))
-                                        )
-                                }
-                                .buttonStyle(.plain)
+                                Text(seg)
+                                    .font(.system(size: 12.5, weight: isLast ? .semibold : .medium))
+                                    .foregroundStyle(isLast ? .blue : .secondary)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        Capsule()
+                                            .fill(isLast ? Color.blue.opacity(0.14) : Color.primary.opacity(0.07))
+                                    )
                             }
 
                             Color.clear.frame(width: 2, height: 1).id("USB_CRUMB_END")
@@ -882,11 +903,6 @@ struct USBFileView: View {
                     }
                     .onAppear {
                         proxy.scrollTo("USB_CRUMB_END", anchor: .trailing)
-                    }
-                    .onChange(of: path) { _, _ in
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo("USB_CRUMB_END", anchor: .trailing)
-                        }
                     }
                 }
 
@@ -1217,7 +1233,7 @@ struct USBFileView: View {
                 HStack(spacing: 10) {
                     if !path.isEmpty {
                         Button {
-                            navigateTo(depth: path.count - 1)
+                            dismiss()
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "chevron.left")
@@ -1457,16 +1473,7 @@ struct USBFileView: View {
     }
 
     private func enterFolder(_ name: String) {
-        searchText = ""
-        path.append(name)
-        Task { await loadDirectory() }
-    }
-
-    private func navigateTo(depth: Int) {
-        guard depth <= path.count else { return }
-        searchText = ""
-        path = Array(path.prefix(depth))
-        Task { await loadDirectory() }
+        pushedFolder = name
     }
 
     private func openItem(_ item: USBFileItem) {
