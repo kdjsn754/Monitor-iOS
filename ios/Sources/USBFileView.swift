@@ -950,104 +950,101 @@ struct USBFileView: View {
                 let thumb = thumbnails[thumbKey]
                 let isLoadingThumb = (loadingThumbKey == thumbKey)
 
-                Button {
-                    handleTap(item)
-                } label: {
-                    ZStack(alignment: .bottom) {
-                        Color.clear
-                            .aspectRatio(1, contentMode: .fit)
-                            .overlay {
-                                if let thumb {
-                                    Image(uiImage: thumb)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .transition(.opacity)
-                                } else {
-                                    ZStack {
-                                        Rectangle().fill(Color.primary.opacity(0.06))
-                                        Image(systemName: item.kind.iconName)
-                                            .font(.system(size: item.isDir ? 32 : 25, weight: .medium))
-                                            .foregroundStyle(item.kind.tint)
-                                            .offset(y: -10)
-                                    }
+                ZStack(alignment: .bottom) {
+                    Color.clear
+                        .aspectRatio(1, contentMode: .fit)
+                        .overlay {
+                            if let thumb {
+                                Image(uiImage: thumb)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .transition(.opacity)
+                            } else {
+                                ZStack {
+                                    Rectangle().fill(Color.primary.opacity(0.06))
+                                    Image(systemName: item.kind.iconName)
+                                        .font(.system(size: item.isDir ? 32 : 25, weight: .medium))
+                                        .foregroundStyle(item.kind.tint)
+                                        .offset(y: -10)
                                 }
                             }
-                            .clipped()
-
-                        if item.kind == .video {
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 26))
-                                .foregroundStyle(.white, Color.black.opacity(0.45))
-                                .shadow(radius: 4)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                                .offset(y: -10)
                         }
+                        .clipped()
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(item.name)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Text(item.isDir ? "文件夹" : USBFormat.bytes(item.size))
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.82))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 7)
-                        .padding(.top, 14)
-                        .padding(.bottom, 6)
-                        .background(
-                            LinearGradient(
-                                colors: [.clear, Color.black.opacity(0.68)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+                    if item.kind == .video {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 26))
+                            .foregroundStyle(.white, Color.black.opacity(0.45))
+                            .shadow(radius: 4)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                            .offset(y: -10)
+                    }
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.name)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(item.isDir ? "文件夹" : USBFormat.bytes(item.size))
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.82))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 7)
+                    .padding(.top, 14)
+                    .padding(.bottom, 6)
+                    .background(
+                        LinearGradient(
+                            colors: [.clear, Color.black.opacity(0.68)],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
+                    )
 
-                        HStack(spacing: 4) {
-                            if isLoadingThumb {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .tint(.white)
-                                    .padding(4)
-                                    .background(Circle().fill(Color.black.opacity(0.48)))
-                            }
-                            if item.encrypted {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 3.5)
-                                    .background(Capsule().fill(Color.black.opacity(0.55)))
-                            }
+                    HStack(spacing: 4) {
+                        if isLoadingThumb {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.white)
+                                .padding(4)
+                                .background(Circle().fill(Color.black.opacity(0.48)))
                         }
-                        .padding(6)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-
-                        if selecting {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(isSelected ? .blue : .white.opacity(0.92))
-                                .shadow(color: .black.opacity(0.4), radius: 2)
-                                .padding(6)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        if item.encrypted {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 3.5)
+                                .background(Capsule().fill(Color.black.opacity(0.55)))
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(
-                                isSelected ? Color.blue : Color(.separator).opacity(0.35),
-                                lineWidth: isSelected ? 2.2 : 0.6
-                            )
-                    }
-                    .matchedTransitionSource(id: item.id, in: mediaZoomNamespace) { source in
-                        source.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+
+                    if selecting {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(isSelected ? .blue : .white.opacity(0.92))
+                            .shadow(color: .black.opacity(0.4), radius: 2)
+                            .padding(6)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                 }
-                .buttonStyle(.plain)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? Color.blue : Color(.separator).opacity(0.35),
+                            lineWidth: isSelected ? 2.2 : 0.6
+                        )
+                }
+                .matchedTransitionSource(id: item.id, in: mediaZoomNamespace) { source in
+                    source.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { handleTap(item) }
                 .contextMenu { itemContextMenu(for: item) }
             }
         }
