@@ -456,6 +456,7 @@ struct USBFileView: View {
 
     // 加载与筛选排序
     @State private var loading = true
+    @State private var hasLoaded = false
     @State private var loadError: String?
     @State private var actionError: String?
     @State private var searchText = ""
@@ -598,8 +599,9 @@ struct USBFileView: View {
             )
         }
         .task {
-            try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled else { return }
+            guard !hasLoaded else { return }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, !hasLoaded else { return }
             await loadDirectory()
         }
         // 图片缩放转场全屏查看器（对齐 SMB-IOS：从缩略图长出、单指下滑缩回原格子）
@@ -798,7 +800,7 @@ struct USBFileView: View {
                                 }
                             }
                             Button {
-                                Task { await loadDirectory(clearThumbCache: true) }
+                                Task { await loadDirectory(clearThumbCache: true, silent: true) }
                             } label: {
                                 Label("刷新目录", systemImage: "arrow.triangle.2.circlepath")
                             }
@@ -1578,7 +1580,7 @@ struct USBFileView: View {
         ].joined(separator: "; ")
     }
 
-    private func loadDirectory(clearThumbCache: Bool = false) async {
+    private func loadDirectory(clearThumbCache: Bool = false, silent: Bool = false) async {
         guard model.connected else {
             loadError = "当前未连接到路由器，请检查连接后重试。"
             loading = false
@@ -1592,7 +1594,10 @@ struct USBFileView: View {
             USBThumbnailCache.shared.clearDisk()
         }
 
-        loading = true
+        // 仅在首次空列表加载时展示骨架屏；已有内容时原地静默更新，彻底消除闪烁
+        if !silent && items.isEmpty {
+            loading = true
+        }
         loadError = nil
         defer { loading = false }
 
@@ -1610,16 +1615,22 @@ struct USBFileView: View {
             dfTotalBytes = parsed.totalKB * 1024
             dfUsedBytes = parsed.usedKB * 1024
             dfAvailBytes = parsed.availKB * 1024
-            items = parsed.items
-            actionError = nil
 
-            // 先从内存缓存恢复已有缩略图，再后台按需加载剩余图片缩略图
-            for item in items where item.kind == .image {
-                let key = thumbnailCacheKey(for: item)
-                if let cached = USBThumbnailCache.shared.image(forKey: key) {
-                    thumbnails[key] = cached
+            // 先从内存/磁盘缓存同步预填缩略图，再赋值 items，避免先闪占位图标再跳出真图
+            var preloaded = thumbnails
+            let dir = parsed.mount.isEmpty ? "" : (relPath.isEmpty ? parsed.mount : parsed.mount + "/" + relPath)
+            for item in parsed.items where item.kind == .image {
+                let key = "\(dir)/\(item.name)#\(item.size)#\(item.mtime)"
+                if preloaded[key] == nil, let cached = USBThumbnailCache.shared.image(forKey: key) {
+                    preloaded[key] = cached
                 }
             }
+            thumbnails = preloaded
+            if items != parsed.items {
+                items = parsed.items
+            }
+            hasLoaded = true
+            actionError = nil
             startThumbnailLoading()
         } catch is CancellationError {
             return
@@ -1670,9 +1681,7 @@ struct USBFileView: View {
                     }.value
                     if let img {
                         USBThumbnailCache.shared.set(img, forKey: cacheKey)
-                        withAnimation(.easeIn(duration: 0.16)) {
-                            thumbnails[cacheKey] = img
-                        }
+                        thumbnails[cacheKey] = img
                     }
                 } catch {
                     continue
