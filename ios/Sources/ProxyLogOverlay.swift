@@ -1,6 +1,185 @@
 import SwiftUI
 import UIKit
 
+// MARK: - OpenClash 官方 .lmo 中文翻译引擎（bit-for-bit 对齐 OpenClash common.js）
+
+@MainActor
+final class OpenClashI18nCatalog {
+    static let shared = OpenClashI18nCatalog()
+
+    private var loadedHost: String?
+    private var table: [UInt32: String] = [:]
+
+    private init() {}
+
+    var isLoaded: Bool { !table.isEmpty }
+
+    func needsLoad(for host: String) -> Bool {
+        loadedHost != host || table.isEmpty
+    }
+
+    func load(lmoData: Data, for host: String) {
+        let parsed = Self.parseLMO(lmoData)
+        if !parsed.isEmpty {
+            table = parsed
+            loadedHost = host
+        }
+    }
+
+    /// 对应 OpenClash common.js 的 `ocTranslate(text)`
+    func translate(_ text: String) -> String {
+        guard !text.isEmpty, !table.isEmpty else { return text }
+        let canon = Self.canonicalBytes(Array(text.utf8))
+        let hash = Self.sfhHash(canon)
+        return table[hash] ?? text
+    }
+
+    /// 对应 OpenClash common.js 的 `ocTranslateLogLine(line)`：
+    /// 保留时间戳，翻译 `[Level]` 标签及所有 `【...】` 之外的文本段，`【...】` 内部原样保留。
+    func translateLogLine(_ line: String) -> String {
+        guard !line.isEmpty, !table.isEmpty else { return line }
+        var out = ""
+        var rest = line
+
+        if rest.count >= 20 {
+            let prefix19 = String(rest.prefix(19))
+            let chars = Array(prefix19)
+            if chars[4] == "-", chars[7] == "-", chars[10] == " ", chars[13] == ":", chars[16] == ":" {
+                out = String(rest.prefix(20))
+                rest = String(rest.dropFirst(20))
+                if rest.hasPrefix("["), let closeBracket = rest.firstIndex(of: "]") {
+                    let afterBracket = rest.index(after: closeBracket)
+                    if afterBracket < rest.endIndex, rest[afterBracket] == " " {
+                        let inner = String(rest[rest.index(after: rest.startIndex)..<closeBracket])
+                        out += "[\(translate(inner))] "
+                        rest = String(rest[rest.index(after: afterBracket)...])
+                    }
+                }
+            }
+        }
+
+        var idx = rest.startIndex
+        while idx < rest.endIndex {
+            if let open = rest[idx...].firstIndex(of: "【") {
+                if open > idx {
+                    out += translate(String(rest[idx..<open]))
+                }
+                if let close = rest[rest.index(after: open)...].firstIndex(of: "】") {
+                    let nextIdx = rest.index(after: close)
+                    out += String(rest[open..<nextIdx])
+                    idx = nextIdx
+                } else {
+                    out += String(rest[open...])
+                    break
+                }
+            } else {
+                out += translate(String(rest[idx...]))
+                break
+            }
+        }
+        return out
+    }
+
+    /// 折叠连续空白为单个空格并去掉首尾空白（与 OpenClash `ocI18nCanon` 完全一致）
+    nonisolated private static func canonicalBytes(_ bytes: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var prevSpace = true
+        for b in bytes {
+            if b == 32 || (b >= 9 && b <= 13) {
+                if !prevSpace { out.append(32) }
+                prevSpace = true
+            } else {
+                out.append(b)
+                prevSpace = false
+            }
+        }
+        if out.last == 32 { out.removeLast() }
+        return out
+    }
+
+    /// Paul Hsieh's SuperFastHash（与 LuCI po2lmo / OpenClash `ocSfhHash` 位级一致）
+    nonisolated private static func sfhHash(_ bytes: [UInt8]) -> UInt32 {
+        let len = bytes.count
+        if len <= 0 { return 0 }
+        var hash = UInt32(truncatingIfNeeded: len)
+        let rem = len & 3
+        let words = len >> 2
+        var off = 0
+
+        @inline(__always)
+        func get16(_ at: Int) -> UInt32 {
+            UInt32(bytes[at]) | (UInt32(bytes[at + 1]) << 8)
+        }
+
+        for _ in 0..<words {
+            hash = hash &+ get16(off)
+            let tmp = (get16(off + 2) << 11) ^ hash
+            hash = (hash << 16) ^ tmp
+            off += 4
+            hash = hash &+ (hash >> 11)
+        }
+
+        switch rem {
+        case 3:
+            hash = hash &+ get16(off)
+            hash ^= (hash << 16)
+            hash ^= (UInt32(bytes[off + 2]) << 18)
+            hash = hash &+ (hash >> 11)
+        case 2:
+            hash = hash &+ get16(off)
+            hash ^= (hash << 11)
+            hash = hash &+ (hash >> 17)
+        case 1:
+            hash = hash &+ UInt32(bytes[off])
+            hash ^= (hash << 10)
+            hash = hash &+ (hash >> 1)
+        default:
+            break
+        }
+
+        hash ^= (hash << 3)
+        hash = hash &+ (hash >> 5)
+        hash ^= (hash << 4)
+        hash = hash &+ (hash >> 17)
+        hash ^= (hash << 25)
+        hash = hash &+ (hash >> 6)
+        return hash
+    }
+
+    /// 解析 LuCI `.lmo` 二进制文件（与 OpenClash `ocI18nParse` 一致）
+    nonisolated private static func parseLMO(_ data: Data) -> [UInt32: String] {
+        let size = data.count
+        guard size >= 24 else { return [:] }
+        let bytes = [UInt8](data)
+
+        @inline(__always)
+        func readU32BE(_ at: Int) -> UInt32 {
+            (UInt32(bytes[at]) << 24)
+                | (UInt32(bytes[at + 1]) << 16)
+                | (UInt32(bytes[at + 2]) << 8)
+                | UInt32(bytes[at + 3])
+        }
+
+        let indexOffset = Int(readU32BE(size - 4))
+        guard indexOffset >= 0, indexOffset < size - 4 else { return [:] }
+        let count = (size - indexOffset - 4) / 16
+        var map: [UInt32: String] = [:]
+        map.reserveCapacity(count)
+
+        for i in 0..<count {
+            let at = indexOffset + i * 16
+            let keyHash = readU32BE(at)
+            let offset = Int(readU32BE(at + 8))
+            let length = Int(readU32BE(at + 12))
+            guard offset >= 0, length >= 0, offset + length <= size else { continue }
+            let str = String(decoding: bytes[offset..<(offset + length)], as: UTF8.self)
+            map[keyHash] = str
+        }
+        return map
+    }
+}
+
 // MARK: - 代理实时日志模型
 
 enum ProxyLogLevel: Hashable {
@@ -44,15 +223,21 @@ struct ProxyLogLine: Identifiable, Hashable {
         return ProxyLogLine(time: t, level: level, message: message, raw: "\(t) \(message)")
     }
 
-    /// 解析路由器 `/tmp/openclash.log` 原文行（兼容中英文标签与无时间戳行）。
+    /// 解析路由器 `/tmp/openclash_start.log` 原文行（先经 OpenClash 官方 `.lmo` 翻译，再拆出时间戳与级别标签）。
+    @MainActor
     static func parse(_ rawLine: String) -> ProxyLogLine? {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        var rest = trimmed
+        // 过滤 OpenClash 内部控制标记
+        if trimmed == "##OC-REPLAY-RESET##" { return nil }
+
+        // 使用 OpenClash 官方 .lmo 词典翻译整行
+        let translated = OpenClashI18nCatalog.shared.translateLogLine(trimmed)
+
+        var rest = translated
         var time = ""
 
-        // 匹配 YYYY-MM-DD HH:MM:SS（19 字符）
         if rest.count >= 19 {
             let prefix19 = String(rest.prefix(19))
             let chars = Array(prefix19)
@@ -65,18 +250,24 @@ struct ProxyLogLine: Identifiable, Hashable {
             time = nowString()
         }
 
+        // 统一剥离中英文方括号/冒号级别标签（避免出现双重标签）
         var level: ProxyLogLevel = .info
         let tagRules: [(String, ProxyLogLevel)] = [
             ("[信息]", .info),
             ("[提示]", .tip),
             ("[警告]", .warn),
             ("[错误]", .error),
+            ("[Info]", .info),
+            ("[Tip]", .tip),
+            ("[Warning]", .warn),
+            ("[Warn]", .warn),
+            ("[Error]", .error),
+            ("[Watchdog]", .info),
             ("Info:", .info),
             ("Tip:", .tip),
             ("Warning:", .warn),
             ("Warn:", .warn),
-            ("Error:", .error),
-            ("ERR:", .error)
+            ("Error:", .error)
         ]
         var matched = false
         for (prefix, lv) in tagRules {
@@ -100,7 +291,7 @@ struct ProxyLogLine: Identifiable, Hashable {
             }
         }
 
-        return ProxyLogLine(time: time, level: level, message: rest, raw: trimmed)
+        return ProxyLogLine(time: time, level: level, message: rest, raw: translated)
     }
 }
 
@@ -133,7 +324,6 @@ final class ProxyLogSession {
 
     func appendRaw(_ raw: String) {
         guard let line = ProxyLogLine.parse(raw) else { return }
-        // 去重：防止同一时间戳+正文在收尾捞取时重复追加
         if let last = lines.last, last.time == line.time, last.message == line.message {
             return
         }
@@ -222,8 +412,6 @@ struct ProxyLogOverlayView: View {
         }
     }
 
-    // MARK: - 顶部标题与 LIVE 指示
-
     private var headerBar: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
@@ -305,8 +493,6 @@ struct ProxyLogOverlayView: View {
         }
     }
 
-    // MARK: - 滚动日志正文区
-
     private var logStreamArea: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -346,8 +532,6 @@ struct ProxyLogOverlayView: View {
             }
         }
     }
-
-    // MARK: - 底部状态汇总 + 已用时 + 操作钮
 
     private var footerBar: some View {
         VStack(spacing: 0) {
@@ -464,7 +648,6 @@ private struct ProxyLogRowView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
-            // 淡紫时间胶囊
             Text(line.time)
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(isDark
@@ -480,7 +663,6 @@ private struct ProxyLogRowView: View {
                 )
                 .fixedSize()
 
-            // 级别标签胶囊
             if let badge = line.level.badge {
                 Text(badge)
                     .font(.system(size: 10.5, weight: .semibold))
@@ -494,7 +676,6 @@ private struct ProxyLogRowView: View {
                     .fixedSize()
             }
 
-            // 高亮正文（【...】青绿加粗 + 关键英文加粗）
             Text(styledMessage)
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(.primary)

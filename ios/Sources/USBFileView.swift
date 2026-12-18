@@ -333,29 +333,61 @@ private enum USBAGW1Crypto {
     }
 }
 
-// MARK: - 缩略图与媒体磁盘缓存
+// MARK: - 缩略图内存 + 磁盘二级缓存
 
 @MainActor
 private final class USBThumbnailCache {
     static let shared = USBThumbnailCache()
     private let memory = NSCache<NSString, UIImage>()
+    private let diskDir: URL
 
     private init() {
-        memory.countLimit = 180
-        memory.totalCostLimit = 48 * 1024 * 1024
+        memory.countLimit = 240
+        memory.totalCostLimit = 64 * 1024 * 1024
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        diskDir = caches.appendingPathComponent("usb-thumbs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+    }
+
+    private func diskURL(forKey key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return diskDir.appendingPathComponent(hex + ".jpg")
     }
 
     func image(forKey key: String) -> UIImage? {
-        memory.object(forKey: key as NSString)
+        if let hit = memory.object(forKey: key as NSString) {
+            return hit
+        }
+        let url = diskURL(forKey: key)
+        if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
+            let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
+            memory.setObject(img, forKey: key as NSString, cost: cost)
+            return img
+        }
+        return nil
     }
 
     func set(_ image: UIImage, forKey key: String) {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         memory.setObject(image, forKey: key as NSString, cost: cost)
+        let url = diskURL(forKey: key)
+        Task.detached(priority: .utility) {
+            if let jpeg = image.jpegData(compressionQuality: 0.78) {
+                try? jpeg.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    func clearDisk() {
+        memory.removeAllObjects()
+        try? FileManager.default.removeItem(at: diskDir)
+        try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
     }
 
     /// 使用 ImageIO 高效下采样，避免把原图 4K 位图直接解码进内存。
-    nonisolated static func downsample(_ data: Data, maxPixelSize: CGFloat = 320) -> UIImage? {
+    nonisolated static func downsample(_ data: Data, maxPixelSize: CGFloat = 340) -> UIImage? {
         let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary) else {
             return UIImage(data: data)
@@ -407,6 +439,7 @@ struct USBFileView: View {
     @State private var loadError: String?
     @State private var actionError: String?
     @State private var searchText = ""
+    @State private var showSearchBar = false
     @AppStorage("usbViewMode") private var viewModeRaw: String = USBViewMode.grid.rawValue
     @AppStorage("usbSortKey") private var sortKeyRaw: String = USBSortKey.name.rawValue
     @AppStorage("usbSortAscending") private var sortAscending: Bool = true
@@ -418,6 +451,7 @@ struct USBFileView: View {
 
     // 缩略图缓存版本触发器
     @State private var thumbnails: [String: UIImage] = [:]
+    @State private var loadingThumbKey: String?
     @State private var thumbnailTask: Task<Void, Never>?
 
     // 传输与媒体预览状态
@@ -492,8 +526,8 @@ struct USBFileView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: UI.cardSpacing) {
-                storageHeaderCard
+            VStack(spacing: 10) {
+                compactHeaderCard
 
                 if let loadError {
                     WifiErrorNote(text: loadError) {
@@ -506,11 +540,6 @@ struct USBFileView: View {
                     WifiErrorNote(text: actionError) { self.actionError = nil }
                 }
 
-                // 始终保留面包屑 + 搜索 + 快捷动作（空目录也不会被困死）
-                if !mount.isEmpty {
-                    breadcrumbAndSearchCard
-                }
-
                 if loading {
                     USBFileSkeleton(isGrid: viewMode == .grid)
                 } else if displayedItems.isEmpty {
@@ -521,8 +550,8 @@ struct USBFileView: View {
                     listSection
                 }
             }
-            .padding(.horizontal, UI.pagePadding)
-            .padding(.top, UI.pageTopPadding)
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
             .padding(.bottom, selecting ? 92 : UI.pageBottomPadding)
             .background(ScrollBounceTuning())
         }
@@ -731,303 +760,326 @@ struct USBFileView: View {
         }
     }
 
-    // MARK: - 顶部存储概览卡
+    // MARK: - 顶部紧凑一体化头部卡（存储条 + 面包屑 + 动作栏合一，全透明壁纸下清晰不割裂）
 
-    private var storageHeaderCard: some View {
+    private var compactHeaderCard: some View {
         let total = max(dfTotalBytes, 1)
         let ratio = min(1.0, max(0.0, Double(dfUsedBytes) / Double(total)))
-        let encCount = items.filter(\.encrypted).count
 
-        return VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Color.blue.opacity(0.14))
-                        .frame(width: 38, height: 38)
-                    Image(systemName: "externaldrive.fill")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.blue)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("U 盘存储")
-                            .font(UI.cardTitle())
-                        if !mount.isEmpty {
-                            Text(cryptoKey != nil ? "自动识别加密" : "已挂载")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(cryptoKey != nil ? Color(red: 0.08, green: 0.58, blue: 0.38) : .blue)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2.5)
-                                .background(
-                                    Capsule()
-                                        .fill((cryptoKey != nil ? Color.green : Color.blue).opacity(0.14))
-                                )
-                        }
+        return VStack(spacing: 9) {
+            // 第 1 行：紧凑存储容量 + 进度条
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.blue.opacity(0.18))
+                            .frame(width: 24, height: 24)
+                        Image(systemName: "externaldrive.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.blue)
                     }
-                    Text(mount.isEmpty ? "请将 U 盘插入路由器 USB 接口" : "\(mount) · 当前 \(items.count) 项\(encCount > 0 ? "（含 \(encCount) 项加密）" : "")")
-                        .font(UI.label())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
 
-                Spacer(minLength: 4)
-
-                Button {
-                    Task { await loadDirectory() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(Color.primary.opacity(0.07)))
-                }
-                .buttonStyle(.plain)
-            }
-
-            if !mount.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(USBFormat.bytes(dfUsedBytes))
-                            .font(.system(size: 18, weight: .bold))
-                            .monospacedDigit()
-                        Text("/ \(USBFormat.bytes(dfTotalBytes))")
-                            .font(UI.label())
-                            .foregroundStyle(.secondary)
+                    if mount.isEmpty {
+                        Text("未检测到 U 盘")
+                            .font(.system(size: 13.5, weight: .semibold))
                         Spacer()
-                        Text("可用 \(USBFormat.bytes(dfAvailBytes))")
-                            .font(UI.label(.medium))
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(USBFormat.bytes(dfUsedBytes))
+                                .font(.system(size: 14, weight: .bold))
+                                .monospacedDigit()
+                            Text("/ \(USBFormat.bytes(dfTotalBytes))")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Text("余 \(USBFormat.bytes(dfAvailBytes)) · \(items.count) 项")
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
 
+                    Button {
+                        Task { await loadDirectory() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !mount.isEmpty {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.primary.opacity(0.09))
+                            Capsule().fill(Color.primary.opacity(0.12))
                             Capsule()
                                 .fill(
                                     LinearGradient(
-                                        colors: ratio > 0.88 ? [.orange, .red] : [.blue, Color(red: 0.22, green: 0.68, blue: 0.98)],
+                                        colors: ratio > 0.88 ? [.orange, .red] : [.blue, Color(red: 0.24, green: 0.72, blue: 1.0)],
                                         startPoint: .leading,
                                         endPoint: .trailing
                                     )
                                 )
-                                .frame(width: max(6, geo.size.width * ratio))
+                                .frame(width: max(5, geo.size.width * ratio))
                         }
                     }
-                    .frame(height: 7)
+                    .frame(height: 4.5)
                 }
             }
-        }
-        .padding(14)
-        .cardSurface()
-    }
 
-    // MARK: - 面包屑路径 + 搜索 + 快捷动作
+            if !mount.isEmpty {
+                CardRule()
 
-    private var breadcrumbAndSearchCard: some View {
-        VStack(spacing: 10) {
-            // 横向可点击面包屑
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    Button {
-                        navigateTo(depth: 0)
-                    } label: {
+                // 第 2 行：面包屑 + 紧凑快捷按钮（搜索按需展开，不常驻占高度）
+                HStack(spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
-                            Image(systemName: "internaldrive")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("根目录")
-                                .font(.system(size: 12.5, weight: path.isEmpty ? .semibold : .medium))
+                            Button {
+                                navigateTo(depth: 0)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "internaldrive")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("根目录")
+                                        .font(.system(size: 12, weight: path.isEmpty ? .semibold : .medium))
+                                }
+                                .foregroundStyle(path.isEmpty ? .blue : .primary.opacity(0.8))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule()
+                                        .fill(path.isEmpty ? Color.blue.opacity(0.18) : Color.primary.opacity(0.09))
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(Array(path.enumerated()), id: \.offset) { idx, seg in
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+
+                                let isLast = idx == path.count - 1
+                                Button {
+                                    navigateTo(depth: idx + 1)
+                                } label: {
+                                    Text(seg)
+                                        .font(.system(size: 12, weight: isLast ? .semibold : .medium))
+                                        .foregroundStyle(isLast ? .blue : .primary.opacity(0.8))
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            Capsule()
+                                                .fill(isLast ? Color.blue.opacity(0.18) : Color.primary.opacity(0.09))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .foregroundStyle(path.isEmpty ? .blue : .secondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            Capsule()
-                                .fill(path.isEmpty ? Color.blue.opacity(0.14) : Color.primary.opacity(0.06))
-                        )
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showSearchBar.toggle()
+                            if !showSearchBar { searchText = "" }
+                        }
+                    } label: {
+                        Image(systemName: showSearchBar ? "xmark" : "magnifyingglass")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(showSearchBar ? .blue : .primary.opacity(0.85))
+                            .frame(width: 28, height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(showSearchBar ? Color.blue.opacity(0.18) : Color.primary.opacity(0.09))
+                            )
                     }
                     .buttonStyle(.plain)
 
-                    ForEach(Array(path.enumerated()), id: \.offset) { idx, seg in
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-
-                        let isLast = idx == path.count - 1
-                        Button {
-                            navigateTo(depth: idx + 1)
-                        } label: {
-                            Text(seg)
-                                .font(.system(size: 12.5, weight: isLast ? .semibold : .medium))
-                                .foregroundStyle(isLast ? .blue : .secondary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule()
-                                        .fill(isLast ? Color.blue.opacity(0.14) : Color.primary.opacity(0.06))
-                                )
-                        }
-                        .buttonStyle(.plain)
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.blue)
+                            .frame(width: 28, height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.blue.opacity(0.16))
+                            )
                     }
-                }
-            }
+                    .buttonStyle(.plain)
 
-            // 搜索框 + 快捷新建/上传按钮
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                    TextField("搜索当前目录文件…", text: $searchText)
-                        .font(.system(size: 13.5))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.plain)
+                    Button {
+                        newFolderText = ""
+                        showNewFolder = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.blue)
+                            .frame(width: 28, height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.blue.opacity(0.16))
+                            )
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
-                )
 
-                Button {
-                    showPhotoPicker = true
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.blue)
-                        .frame(width: 34, height: 34)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.blue.opacity(0.12))
-                        )
+                if showSearchBar {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        TextField("搜索当前目录文件…", text: $searchText)
+                            .font(.system(size: 13))
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        if !searchText.isEmpty {
+                            Button { searchText = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.primary.opacity(0.08))
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("上传媒体")
-
-                Button {
-                    newFolderText = ""
-                    showNewFolder = true
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.blue)
-                        .frame(width: 34, height: 34)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.blue.opacity(0.12))
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("新建文件夹")
             }
         }
-        .padding(12)
-        .cardSurface()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+        }
     }
 
-    // MARK: - 网格视图（带真实图片缩略图 + 视频/加密角标）
+    // MARK: - 网格视图（紧凑相册卡片，全透明壁纸下清晰一体）
 
     private var gridSection: some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
-        return LazyVGrid(columns: columns, spacing: 14) {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+        return LazyVGrid(columns: columns, spacing: 8) {
             ForEach(displayedItems) { item in
                 let isSelected = selectedIDs.contains(item.id)
                 let thumbKey = thumbnailCacheKey(for: item)
                 let thumb = thumbnails[thumbKey]
+                let isLoadingThumb = (loadingThumbKey == thumbKey)
 
                 Button {
                     handleTap(item)
                 } label: {
-                    VStack(spacing: 6) {
-                        ZStack {
-                            if let thumb {
-                                Image(uiImage: thumb)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                                    .clipped()
-                            } else {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(item.kind.tint.opacity(0.14))
-                                Image(systemName: item.kind.iconName)
-                                    .font(.system(size: item.isDir ? 32 : 26, weight: .medium))
-                                    .foregroundStyle(item.kind.tint)
-                            }
-
-                            // 视频播放标识
-                            if item.kind == .video {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 26))
-                                    .foregroundStyle(.white, Color.black.opacity(0.45))
-                                    .shadow(radius: 4)
-                            }
-
-                            // 加密锁标（右上角）
-                            if item.encrypted {
-                                HStack(spacing: 2) {
-                                    Image(systemName: "lock.fill")
-                                        .font(.system(size: 8.5, weight: .bold))
+                    ZStack(alignment: .bottom) {
+                        // 正方形视觉主体
+                        Color.clear
+                            .aspectRatio(1, contentMode: .fit)
+                            .overlay {
+                                if let thumb {
+                                    Image(uiImage: thumb)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .transition(.opacity)
+                                } else {
+                                    ZStack {
+                                        Rectangle().fill(.ultraThinMaterial)
+                                        Rectangle().fill(item.kind.tint.opacity(0.14))
+                                        Image(systemName: item.kind.iconName)
+                                            .font(.system(size: item.isDir ? 32 : 25, weight: .medium))
+                                            .foregroundStyle(item.kind.tint)
+                                            .offset(y: -10)
+                                    }
                                 }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(Color.black.opacity(0.55)))
-                                .padding(6)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                             }
+                            .clipped()
 
-                            // 多选勾选圈（左上角）
-                            if selecting {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(isSelected ? .blue : .white.opacity(0.9))
-                                    .shadow(color: .black.opacity(0.35), radius: 2)
-                                    .padding(6)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            }
-                        }
-                        .aspectRatio(1, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? Color.blue : Color.primary.opacity(0.08),
-                                    lineWidth: isSelected ? 2.2 : 0.5
-                                )
+                        // 视频居中播放徽标
+                        if item.kind == .video {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 26))
+                                .foregroundStyle(.white, Color.black.opacity(0.45))
+                                .shadow(radius: 4)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                                .offset(y: -10)
                         }
 
-                        VStack(spacing: 1) {
+                        // 底部紧凑文字铭牌（深色渐变保证任何壁纸/图片上文字清晰可读）
+                        VStack(alignment: .leading, spacing: 1) {
                             Text(item.name)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.primary)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Text(item.isDir ? "文件夹" : USBFormat.bytes(item.size))
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.82))
                                 .lineLimit(1)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 7)
+                        .padding(.top, 14)
+                        .padding(.bottom, 6)
+                        .background(
+                            LinearGradient(
+                                colors: [.clear, Color.black.opacity(0.72)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+
+                        // 右上角：加密锁标 或 正在解码微环
+                        HStack(spacing: 4) {
+                            if isLoadingThumb {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(.white)
+                                    .padding(4)
+                                    .background(Circle().fill(Color.black.opacity(0.48)))
+                            }
+                            if item.encrypted {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 3.5)
+                                    .background(Capsule().fill(Color.black.opacity(0.55)))
+                            }
+                        }
+                        .padding(6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+
+                        // 左上角：多选勾选圈
+                        if selecting {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(isSelected ? .blue : .white.opacity(0.92))
+                                .shadow(color: .black.opacity(0.4), radius: 2)
+                                .padding(6)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? Color.blue : Color.white.opacity(0.18),
+                                lineWidth: isSelected ? 2.2 : 0.6
+                            )
                     }
                 }
                 .buttonStyle(.plain)
                 .contextMenu { itemContextMenu(for: item) }
             }
         }
-        .padding(12)
-        .cardSurface()
     }
 
     // MARK: - 列表视图（带缩略图、元数据与快捷菜单）
@@ -1124,9 +1176,13 @@ struct USBFileView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .cardSurface()
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+        }
     }
 
     // MARK: - 上下文菜单
@@ -1224,9 +1280,13 @@ struct USBFileView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 42)
+        .padding(.vertical, 36)
         .padding(.horizontal, 20)
-        .cardSurface()
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+        }
     }
 
     // MARK: - 底部多选批量操作栏
@@ -1475,7 +1535,11 @@ struct USBFileView: View {
         }
         thumbnailTask?.cancel()
         thumbnailTask = nil
-        if clearThumbCache { thumbnails.removeAll() }
+        loadingThumbKey = nil
+        if clearThumbCache {
+            thumbnails.removeAll()
+            USBThumbnailCache.shared.clearDisk()
+        }
 
         loading = true
         loadError = nil
@@ -1517,34 +1581,47 @@ struct USBFileView: View {
         "\(absDir)/\(item.name)#\(item.size)#\(item.mtime)"
     }
 
-    /// 后台按序加载当前目录中体积适中的图片缩略图（不阻塞主界面，用户点击大操作时自动让步）。
+    /// 后台按体积从小到大加载当前目录全部图片缩略图（放宽至 80MB 并持久化本地磁盘缓存，后续打开 0ms 秒出）。
     private func startThumbnailLoading() {
         thumbnailTask?.cancel()
+        loadingThumbKey = nil
         let dir = absDir
         let key = cryptoKey
-        // 仅自动拉取 <= 12MB 的图片作为缩略图，防止超大原图占满带宽
-        let candidates = items.filter { $0.kind == .image && $0.size > 0 && $0.size <= 12 * 1024 * 1024 }
+        let candidates = items
+            .filter { $0.kind == .image && $0.size > 0 && $0.size <= 80 * 1024 * 1024 }
+            .sorted { $0.size < $1.size }
         guard !candidates.isEmpty else { return }
 
         thumbnailTask = Task {
+            defer { loadingThumbKey = nil }
             for item in candidates {
                 if Task.isCancelled { return }
                 let cacheKey = "\(dir)/\(item.name)#\(item.size)#\(item.mtime)"
-                if USBThumbnailCache.shared.image(forKey: cacheKey) != nil { continue }
-                // 若正在下载/上传大文件，暂停缩略图拉取
+                if let cached = USBThumbnailCache.shared.image(forKey: cacheKey) {
+                    if thumbnails[cacheKey] == nil {
+                        thumbnails[cacheKey] = cached
+                    }
+                    continue
+                }
                 while transfer != nil {
                     try? await Task.sleep(for: .milliseconds(300))
                     if Task.isCancelled { return }
                 }
+                loadingThumbKey = cacheKey
                 let filePath = dir + "/" + item.name
                 let cmd = "cat \(Self.shQuote(filePath)) 2>/dev/null"
                 do {
-                    let raw = try await model.executeData(cmd, timeout: 25)
+                    let raw = try await model.executeData(cmd, timeout: 60)
                     if Task.isCancelled || raw.isEmpty { continue }
-                    let (plain, _, _) = try USBAGW1Crypto.decryptDataIfNeeded(raw, key: key)
-                    if let img = USBThumbnailCache.downsample(plain, maxPixelSize: 300) {
+                    let img: UIImage? = try await Task.detached(priority: .utility) {
+                        let (plain, _, _) = try USBAGW1Crypto.decryptDataIfNeeded(raw, key: key)
+                        return USBThumbnailCache.downsample(plain, maxPixelSize: 340)
+                    }.value
+                    if let img {
                         USBThumbnailCache.shared.set(img, forKey: cacheKey)
-                        thumbnails[cacheKey] = img
+                        withAnimation(.easeIn(duration: 0.16)) {
+                            thumbnails[cacheKey] = img
+                        }
                     }
                 } catch {
                     continue

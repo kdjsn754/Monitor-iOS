@@ -4655,6 +4655,7 @@ private struct NetVap {
         proxyLogSession = session
         pushSecondarySuspend()
         defer { popSecondarySuspend() }
+        await ensureOpenClashI18nLoaded()
 
         var finished = 0
         var replaced = 0
@@ -4664,7 +4665,6 @@ private struct NetVap {
             subsBusy = sub.name
             if targets.count > 1 {
                 session.subtitle = "(\(index + 1)/\(targets.count)) \(sub.name)"
-                session.appendLocal("开始更新配置文件【\(sub.name)】（\(index + 1)/\(targets.count)）…", level: .info)
             }
             do {
                 let cmd = streamedSubscriptionDownloadCommand(sub.name)
@@ -4694,7 +4694,7 @@ private struct NetVap {
 
         if problems.isEmpty {
             var detail = replaced > 0 ? "配置文件已替换" : "配置没有变化，文件没被替换"
-            if restart {
+            if restart && replaced > 0 {
                 session.appendLocal("当前配置已更新，正在重启 OpenClash 使配置生效…", level: .tip)
                 let restartCmd = streamedOpenClashActionCommand(
                     body: "/etc/init.d/openclash restart",
@@ -4713,7 +4713,6 @@ private struct NetVap {
             let summary = targets.count == 1
                 ? "「\(targets[0].name)」更新完成（\(detail)）"
                 : "\(finished) 个订阅更新完成（\(detail)）"
-            session.appendLocal(summary, level: .info)
             session.finishSuccess(summary)
         } else {
             let reason = problems.joined(separator: "；")
@@ -4726,8 +4725,18 @@ private struct NetVap {
         }
 
         await refreshOpenClash()
-        if restart || targets.contains(where: { "\($0.name).yaml" == currentConfigName }) {
+        if (restart && replaced > 0) || targets.contains(where: { "\($0.name).yaml" == currentConfigName }) {
             await loadSubscriptionUsages(force: true)
+        }
+    }
+
+    /// 首次打开代理实时日志时，从路由器拉取一次 OpenClash 官方简体中文 `.lmo` 翻译表并缓存。
+    private func ensureOpenClashI18nLoaded() async {
+        let host = currentProfile?.host ?? "router"
+        guard OpenClashI18nCatalog.shared.needsLoad(for: host) else { return }
+        let cmd = "for f in /usr/lib/lua/luci/i18n/openclash.zh-cn.lmo /usr/lib/lua/luci/i18n/openclash.zh_Hans.lmo /usr/lib/lua/luci/i18n/openclash.zh.lmo; do [ -f \"$f\" ] && { cat \"$f\"; break; }; done"
+        if let data = try? await executeData(cmd, timeout: 10), data.count >= 24 {
+            OpenClashI18nCatalog.shared.load(lmoData: data, for: host)
         }
     }
 
@@ -4748,8 +4757,8 @@ private struct NetVap {
         }
 
         let session = ProxyLogSession(title: title, subtitle: subtitle)
-        session.appendLocal(startLine, level: .info)
         proxyLogSession = session
+        await ensureOpenClashI18nLoaded()
 
         do {
             let cmd = streamedOpenClashActionCommand(body: body, maxSeconds: 60)
@@ -4771,8 +4780,10 @@ private struct NetVap {
             await refreshOpenClash()
             status = "已连接"
 
+            if session.lines.isEmpty {
+                session.appendLocal(startLine, level: .info)
+            }
             if rc == 0 {
-                session.appendLocal(successSummary, level: .info)
                 session.finishSuccess(successSummary)
             } else {
                 let err = "路由器返回退出码 \(rc)，请检查上方日志"
@@ -4786,13 +4797,13 @@ private struct NetVap {
         }
     }
 
-    /// 构造流式跟踪 `/tmp/openclash.log` 的通用动作脚本：
-    /// 后台运行命令，前台按 0.25s 间隔增量吐出 `@@LOG@@<行>`，子进程结束自动退出不挂死。
+    /// 构造流式跟踪 `/tmp/openclash_start.log` 的通用动作脚本（对齐 OpenClash 官方 `log.sh` / `action_start`）：
+    /// 每次操作前清空单次会话日志 `/tmp/openclash_start.log`，只吐本次操作产生的干净日志，不混入后台 watchdog。
     private func streamedOpenClashActionCommand(body: String, maxSeconds: Int = 60) -> String {
         return """
-        LOGF=/tmp/openclash.log
-        base=$(wc -l < "$LOGF" 2>/dev/null); [ -n "$base" ] || base=0
-        cur=$base
+        LOGF=/tmp/openclash_start.log
+        : > "$LOGF" 2>/dev/null
+        cur=0
         RCF="/tmp/oc_act_$$.rc"
         OUTF="/tmp/oc_act_$$.out"
         rm -f "$RCF" "$OUTF"
@@ -4819,7 +4830,7 @@ private struct NetVap {
         done
         wait "$pid" 2>/dev/null
         emit_new
-        if [ "$cur" -eq "$base" ] && [ -s "$OUTF" ]; then
+        if [ "$cur" -eq 0 ] && [ -s "$OUTF" ]; then
           tail -n 12 "$OUTF" 2>/dev/null | while IFS= read -r ln; do
             printf '@@LOG@@%s\\n' "$ln"
           done
@@ -4831,14 +4842,14 @@ private struct NetVap {
         """
     }
 
-    /// 构造流式订阅更新脚本：边运行 `openclash.sh` 边实时吐出 `/tmp/openclash.log`，
+    /// 构造流式订阅更新脚本：边运行 `openclash.sh` 边实时吐出单次会话日志 `/tmp/openclash_start.log`，
     /// 末尾照旧输出 `@@RC` / `@@FILE` / `@@OCLOG` / `@@SUBLOG` 供 `parseSubscriptionDownload` 复用。
     private func streamedSubscriptionDownloadCommand(_ name: String) -> String {
         let cfg = shQuote("/etc/openclash/config/\(name).yaml")
         return lowPriority("""
-        LOGF=/tmp/openclash.log
-        base=$(wc -l < "$LOGF" 2>/dev/null); [ -n "$base" ] || base=0
-        cur=$base
+        LOGF=/tmp/openclash_start.log
+        : > "$LOGF" 2>/dev/null
+        cur=0
         B=/bin/bash
         [ -x "$B" ] || B=$(command -v bash 2>/dev/null)
         [ -n "$B" ] || B=/bin/sh
@@ -4886,7 +4897,7 @@ private struct NetVap {
             echo "$t"
           fi
           echo @@OCLOG
-          tail -n +$((base+1)) "$LOGF" 2>/dev/null | tail -n 12
+          tail -n 12 "$LOGF" 2>/dev/null
           echo @@SUBLOG
           tail -n 8 /tmp/oc_sub.log 2>/dev/null
         fi
