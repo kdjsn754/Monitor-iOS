@@ -26,7 +26,6 @@ final class OpenClashI18nCatalog {
         }
     }
 
-    /// 对应 OpenClash common.js 的 `ocTranslate(text)`
     func translate(_ text: String) -> String {
         guard !text.isEmpty, !table.isEmpty else { return text }
         let canon = Self.canonicalBytes(Array(text.utf8))
@@ -34,8 +33,6 @@ final class OpenClashI18nCatalog {
         return table[hash] ?? text
     }
 
-    /// 对应 OpenClash common.js 的 `ocTranslateLogLine(line)`：
-    /// 保留时间戳，翻译 `[Level]` 标签及所有 `【...】` 之外的文本段，`【...】` 内部原样保留。
     func translateLogLine(_ line: String) -> String {
         guard !line.isEmpty, !table.isEmpty else { return line }
         var out = ""
@@ -80,7 +77,6 @@ final class OpenClashI18nCatalog {
         return out
     }
 
-    /// 折叠连续空白为单个空格并去掉首尾空白（与 OpenClash `ocI18nCanon` 完全一致）
     nonisolated private static func canonicalBytes(_ bytes: [UInt8]) -> [UInt8] {
         var out: [UInt8] = []
         out.reserveCapacity(bytes.count)
@@ -98,7 +94,6 @@ final class OpenClashI18nCatalog {
         return out
     }
 
-    /// Paul Hsieh's SuperFastHash（与 LuCI po2lmo / OpenClash `ocSfhHash` 位级一致）
     nonisolated private static func sfhHash(_ bytes: [UInt8]) -> UInt32 {
         let len = bytes.count
         if len <= 0 { return 0 }
@@ -147,7 +142,6 @@ final class OpenClashI18nCatalog {
         return hash
     }
 
-    /// 解析 LuCI `.lmo` 二进制文件（与 OpenClash `ocI18nParse` 一致）
     nonisolated private static func parseLMO(_ data: Data) -> [UInt32: String] {
         let size = data.count
         guard size >= 24 else { return [:] }
@@ -173,8 +167,7 @@ final class OpenClashI18nCatalog {
             let offset = Int(readU32BE(at + 8))
             let length = Int(readU32BE(at + 12))
             guard offset >= 0, length >= 0, offset + length <= size else { continue }
-            let str = String(decoding: bytes[offset..<(offset + length)], as: UTF8.self)
-            map[keyHash] = str
+            map[keyHash] = String(decoding: bytes[offset..<(offset + length)], as: UTF8.self)
         }
         return map
     }
@@ -189,13 +182,13 @@ enum ProxyLogLevel: Hashable {
     case error
     case plain
 
-    var badge: String? {
+    var dotColor: Color {
         switch self {
-        case .info:  return "[信息]"
-        case .tip:   return "[提示]"
-        case .warn:  return "[警告]"
-        case .error: return "[错误]"
-        case .plain: return nil
+        case .info:  return .blue
+        case .tip:   return .orange
+        case .warn:  return .orange
+        case .error: return .red
+        case .plain: return .secondary
         }
     }
 }
@@ -203,6 +196,7 @@ enum ProxyLogLevel: Hashable {
 struct ProxyLogLine: Identifiable, Hashable {
     let id = UUID()
     let time: String
+    let shortTime: String
     let level: ProxyLogLevel
     let message: String
     let raw: String
@@ -220,21 +214,16 @@ struct ProxyLogLine: Identifiable, Hashable {
 
     static func synthetic(_ message: String, level: ProxyLogLevel = .info) -> ProxyLogLine {
         let t = nowString()
-        return ProxyLogLine(time: t, level: level, message: message, raw: "\(t) \(message)")
+        let short = String(t.suffix(8))
+        return ProxyLogLine(time: t, shortTime: short, level: level, message: message, raw: "\(t) \(message)")
     }
 
-    /// 解析路由器 `/tmp/openclash_start.log` 原文行（先经 OpenClash 官方 `.lmo` 翻译，再拆出时间戳与级别标签）。
     @MainActor
     static func parse(_ rawLine: String) -> ProxyLogLine? {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty, trimmed != "##OC-REPLAY-RESET##" else { return nil }
 
-        // 过滤 OpenClash 内部控制标记
-        if trimmed == "##OC-REPLAY-RESET##" { return nil }
-
-        // 使用 OpenClash 官方 .lmo 词典翻译整行
         let translated = OpenClashI18nCatalog.shared.translateLogLine(trimmed)
-
         var rest = translated
         var time = ""
 
@@ -246,28 +235,15 @@ struct ProxyLogLine: Identifiable, Hashable {
                 rest = String(rest.dropFirst(19)).trimmingCharacters(in: .whitespaces)
             }
         }
-        if time.isEmpty {
-            time = nowString()
-        }
+        if time.isEmpty { time = nowString() }
+        let shortTime = time.count >= 8 ? String(time.suffix(8)) : time
 
-        // 统一剥离中英文方括号/冒号级别标签（避免出现双重标签）
         var level: ProxyLogLevel = .info
         let tagRules: [(String, ProxyLogLevel)] = [
-            ("[信息]", .info),
-            ("[提示]", .tip),
-            ("[警告]", .warn),
-            ("[错误]", .error),
-            ("[Info]", .info),
-            ("[Tip]", .tip),
-            ("[Warning]", .warn),
-            ("[Warn]", .warn),
-            ("[Error]", .error),
-            ("[Watchdog]", .info),
-            ("Info:", .info),
-            ("Tip:", .tip),
-            ("Warning:", .warn),
-            ("Warn:", .warn),
-            ("Error:", .error)
+            ("[信息]", .info), ("[提示]", .tip), ("[警告]", .warn), ("[错误]", .error),
+            ("[Info]", .info), ("[Tip]", .tip), ("[Warning]", .warn), ("[Warn]", .warn),
+            ("[Error]", .error), ("[Watchdog]", .info),
+            ("Info:", .info), ("Tip:", .tip), ("Warning:", .warn), ("Warn:", .warn), ("Error:", .error)
         ]
         var matched = false
         for (prefix, lv) in tagRules {
@@ -284,14 +260,12 @@ struct ProxyLogLine: Identifiable, Hashable {
                 level = .error
             } else if lower.contains("warn") || rest.contains("警告") {
                 level = .warn
-            } else if rest.contains("User-Agent") || rest.contains("提示") || rest.contains("注意") {
+            } else if rest.contains("User-Agent") || rest.contains("提示") {
                 level = .tip
-            } else {
-                level = .info
             }
         }
 
-        return ProxyLogLine(time: time, level: level, message: rest, raw: translated)
+        return ProxyLogLine(time: time, shortTime: shortTime, level: level, message: rest, raw: translated)
     }
 }
 
@@ -352,410 +326,288 @@ final class ProxyLogSession {
     }
 }
 
-// MARK: - 实时日志进度弹窗
+// MARK: - 极简液态玻璃实时日志弹窗（对齐 ConnectionPopupView 原生苹果风）
 
 struct ProxyLogOverlayView: View {
     let session: ProxyLogSession
     let onClose: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) private var scheme
     @State private var copied = false
-    @State private var pulse = false
+    @State private var spin = false
 
-    private var isDark: Bool { colorScheme == .dark }
+    private var cardBorder: LinearGradient {
+        LinearGradient(
+            colors: [
+                Color.white.opacity(scheme == .dark ? 0.28 : 0.78),
+                Color.white.opacity(scheme == .dark ? 0.08 : 0.22)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
 
     var body: some View {
         ZStack {
-            Color.black.opacity(isDark ? 0.56 : 0.34)
+            Color.black.opacity(scheme == .dark ? 0.30 : 0.14)
                 .ignoresSafeArea()
                 .onTapGesture {
                     if !session.phase.isRunning { onClose() }
                 }
 
             VStack(spacing: 0) {
-                headerBar
+                headerSection
                 CardRule()
-                logStreamArea
-                footerBar
+                logScrollSection
+                CardRule()
+                footerSection
             }
             .background {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .fill(.ultraThinMaterial)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(isDark ? Color.black.opacity(0.28) : Color.white.opacity(0.68))
-                    }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isDark ? 0.28 : 0.85),
-                                Color.white.opacity(isDark ? 0.08 : 0.30)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.8
-                    )
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(cardBorder, lineWidth: 0.9)
             }
-            .shadow(color: .black.opacity(isDark ? 0.45 : 0.18), radius: 26, y: 12)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: 420)
-        }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.38 : 0.16), radius: 28, y: 12)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: 376)
         }
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("日志")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text("·")
-                        .foregroundStyle(.tertiary)
-                    Text(session.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                if !session.subtitle.isEmpty {
-                    Text(session.subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+    // MARK: - 头部（同款柔和光晕状态图标 + 标题 + 实时计时）
+
+    private var headerSection: some View {
+        HStack(spacing: 12) {
+            statusOrb
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(headerTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                TimelineView(.periodic(from: session.startedAt, by: 1)) { ctx in
+                    let end = session.finishedAt ?? ctx.date
+                    let secs = max(0, Int(end.timeIntervalSince(session.startedAt)))
+                    let elapsed = String(format: "%02d:%02d", secs / 60, secs % 60)
+                    Text(headerSubtitle(elapsed: elapsed))
+                        .font(.system(size: 12))
+                        .foregroundStyle(isFailed ? AnyShapeStyle(Color.red) : AnyShapeStyle(Color.secondary))
+                        .lineLimit(2)
+                        .monospacedDigit()
                 }
             }
-            Spacer(minLength: 8)
-            statusBadge
+
+            Spacer(minLength: 4)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 15)
+    }
+
+    private var isFailed: Bool {
+        if case .failed = session.phase { return true }
+        return false
+    }
+
+    private var headerTitle: String {
+        switch session.phase {
+        case .running:   return session.title
+        case .succeeded: return "\(session.title)已完成"
+        case .failed:    return "\(session.title)失败"
+        }
+    }
+
+    private func headerSubtitle(elapsed: String) -> String {
+        switch session.phase {
+        case .running:
+            return session.subtitle.isEmpty ? "正在执行 · \(elapsed)" : "\(session.subtitle) · \(elapsed)"
+        case .succeeded(let summary):
+            return summary.isEmpty ? "耗时 \(elapsed)" : "\(summary) · \(elapsed)"
+        case .failed(let reason):
+            return reason.isEmpty ? "请检查下方日志 · \(elapsed)" : reason
+        }
     }
 
     @ViewBuilder
-    private var statusBadge: some View {
+    private var statusOrb: some View {
         switch session.phase {
         case .running:
-            HStack(spacing: 5) {
+            ZStack {
                 Circle()
-                    .fill(Color(red: 0.13, green: 0.72, blue: 0.46))
-                    .frame(width: 7, height: 7)
-                    .opacity(pulse ? 1.0 : 0.32)
-                Text("LIVE")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color(red: 0.08, green: 0.58, blue: 0.38))
+                    .fill(Color.blue.opacity(0.12))
+                    .frame(width: 38, height: 38)
+                Circle()
+                    .stroke(Color.blue.opacity(0.18), lineWidth: 2)
+                    .frame(width: 30, height: 30)
+                Circle()
+                    .trim(from: 0, to: 0.68)
+                    .stroke(Color.blue, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .frame(width: 30, height: 30)
+                    .rotationEffect(.degrees(spin ? 360 : 0))
+                    .animation(spin ? .linear(duration: 1.0).repeatForever(autoreverses: false) : nil, value: spin)
+                    .onAppear {
+                        spin = false
+                        DispatchQueue.main.async { spin = true }
+                    }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule()
-                    .fill(Color(red: 0.13, green: 0.72, blue: 0.46).opacity(isDark ? 0.18 : 0.12))
-            )
 
         case .succeeded:
-            HStack(spacing: 4) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                Text("完成")
-                    .font(.system(size: 11.5, weight: .semibold))
+            ZStack {
+                Circle()
+                    .fill(Color.green.opacity(0.15))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.green)
             }
-            .foregroundStyle(Color(red: 0.08, green: 0.58, blue: 0.38))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule()
-                    .fill(Color(red: 0.13, green: 0.72, blue: 0.46).opacity(isDark ? 0.20 : 0.14))
-            )
 
         case .failed:
-            HStack(spacing: 4) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
-                Text("失败")
-                    .font(.system(size: 11.5, weight: .semibold))
+            ZStack {
+                Circle()
+                    .fill(Color.red.opacity(0.15))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "exclamationmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.red)
             }
-            .foregroundStyle(.red)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule()
-                    .fill(Color.red.opacity(isDark ? 0.22 : 0.12))
-            )
         }
     }
 
-    private var logStreamArea: some View {
+    // MARK: - 通透极简日志流（无黑框、无荧光紫）
+
+    private var logScrollSection: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 if session.lines.isEmpty {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 8) {
                         ProgressView()
-                            .controlSize(.regular)
-                        Text("正在等待路由器返回实时日志…")
+                            .controlSize(.small)
+                        Text("等待路由器输出日志…")
                             .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 64)
+                    .padding(.vertical, 54)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 8) {
+                    LazyVStack(alignment: .leading, spacing: 9) {
                         ForEach(session.lines) { line in
-                            ProxyLogRowView(line: line, isDark: isDark)
+                            ProxyLogRowView(line: line)
                                 .id(line.id)
                         }
                         Color.clear.frame(height: 2).id("PROXY_LOG_BOTTOM")
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
             }
-            .scrollIndicators(.visible)
-            .frame(height: 290)
-            .background(
-                isDark
-                    ? Color.black.opacity(0.28)
-                    : Color(.systemBackground).opacity(0.86)
-            )
+            .frame(height: 228)
             .onChange(of: session.lines.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.18)) {
+                withAnimation(.easeOut(duration: 0.16)) {
                     proxy.scrollTo("PROXY_LOG_BOTTOM", anchor: .bottom)
                 }
             }
         }
     }
 
-    private var footerBar: some View {
-        VStack(spacing: 0) {
-            if case .succeeded(let summary) = session.phase, !summary.isEmpty {
-                resultBanner(text: summary, isError: false)
-            } else if case .failed(let reason) = session.phase, !reason.isEmpty {
-                resultBanner(text: reason, isError: true)
+    // MARK: - 底部双胶囊按钮（与全 App 按钮语言一致）
+
+    private var footerSection: some View {
+        HStack(spacing: 10) {
+            Button {
+                UIPasteboard.general.string = session.fullLogText
+                copied = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    copied = false
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(copied ? "已复制" : "复制日志")
+                        .font(.system(size: 14, weight: .medium))
+                }
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(Color.primary.opacity(0.08)))
             }
+            .buttonStyle(.plain)
+            .disabled(session.lines.isEmpty)
+            .opacity(session.lines.isEmpty ? 0.45 : 1)
 
-            CardRule()
-
-            HStack(spacing: 10) {
-                TimelineView(.periodic(from: session.startedAt, by: 1)) { ctx in
-                    let end = session.finishedAt ?? ctx.date
-                    let secs = max(0, Int(end.timeIntervalSince(session.startedAt)))
-                    HStack(spacing: 4) {
-                        Text("已用时")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
-                        Text(String(format: "%02d:%02d", secs / 60, secs % 60))
-                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.primary)
-                            .monospacedDigit()
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                if !session.lines.isEmpty {
-                    Button {
-                        UIPasteboard.general.string = session.fullLogText
-                        copied = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.5))
-                            copied = false
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 11.5, weight: .semibold))
-                            Text(copied ? "已复制" : "复制")
-                                .font(.system(size: 12.5, weight: .medium))
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule()
-                                .fill(Color.primary.opacity(isDark ? 0.12 : 0.07))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if session.phase.isRunning {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text("执行中")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+            Button {
+                if !session.phase.isRunning { onClose() }
+            } label: {
+                Text(session.phase.isRunning ? "执行中…" : "完成")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(session.phase.isRunning ? Color.secondary : Color.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
                     .background(
-                        Capsule()
-                            .fill(Color.primary.opacity(isDark ? 0.10 : 0.06))
+                        Capsule().fill(session.phase.isRunning ? Color.primary.opacity(0.08) : Color.blue)
                     )
-                } else {
-                    Button {
-                        onClose()
-                    } label: {
-                        Text("完成")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 7)
-                            .background(Capsule().fill(Color.blue))
-                    }
-                    .buttonStyle(.plain)
-                }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+            .buttonStyle(.plain)
+            .disabled(session.phase.isRunning)
         }
-    }
-
-    private func resultBanner(text: String, isError: Bool) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: isError ? "xmark.circle.fill" : "checkmark.circle.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isError ? .red : Color(red: 0.08, green: 0.58, blue: 0.38))
-                .padding(.top, 1)
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isError ? .red : .primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(
-            (isError ? Color.red : Color(red: 0.13, green: 0.72, blue: 0.46))
-                .opacity(isDark ? 0.14 : 0.09)
-        )
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
     }
 }
 
-// MARK: - 单行日志着色（复刻 OpenClash 实时日志风格）
+// MARK: - 极简单行日志（语义圆点 + 清晰正文 + 轻盈时间）
 
 private struct ProxyLogRowView: View {
     let line: ProxyLogLine
-    let isDark: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 6) {
-            Text(line.time)
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(isDark
-                                 ? Color(red: 0.84, green: 0.67, blue: 1.0)
-                                 : Color(red: 0.58, green: 0.22, blue: 0.85))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(isDark
-                              ? Color.purple.opacity(0.24)
-                              : Color(red: 0.94, green: 0.87, blue: 0.99))
-                )
-                .fixedSize()
+        HStack(alignment: .top, spacing: 8) {
+            Circle()
+                .fill(line.level.dotColor)
+                .frame(width: 6, height: 6)
+                .padding(.top, 6)
 
-            if let badge = line.level.badge {
-                Text(badge)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(levelForeground)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(levelBackground)
-                    )
-                    .fixedSize()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(styledMessage)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(line.level == .error ? .red : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(line.shortTime)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
             }
-
-            Text(styledMessage)
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 1.5)
-        }
-    }
-
-    private var levelForeground: Color {
-        switch line.level {
-        case .info:
-            return isDark ? Color(red: 0.36, green: 0.86, blue: 0.78) : Color(red: 0.04, green: 0.56, blue: 0.52)
-        case .tip:
-            return isDark ? Color(red: 1.0, green: 0.72, blue: 0.38) : Color(red: 0.84, green: 0.42, blue: 0.06)
-        case .warn:
-            return isDark ? Color(red: 1.0, green: 0.80, blue: 0.30) : Color(red: 0.72, green: 0.48, blue: 0.0)
-        case .error:
-            return isDark ? Color(red: 1.0, green: 0.48, blue: 0.48) : Color(red: 0.82, green: 0.15, blue: 0.18)
-        case .plain:
-            return .secondary
-        }
-    }
-
-    private var levelBackground: Color {
-        switch line.level {
-        case .info:
-            return isDark ? Color.teal.opacity(0.24) : Color(red: 0.85, green: 0.96, blue: 0.95)
-        case .tip:
-            return isDark ? Color.orange.opacity(0.24) : Color(red: 0.99, green: 0.91, blue: 0.83)
-        case .warn:
-            return isDark ? Color.yellow.opacity(0.22) : Color(red: 0.99, green: 0.95, blue: 0.80)
-        case .error:
-            return isDark ? Color.red.opacity(0.25) : Color(red: 0.99, green: 0.88, blue: 0.88)
-        case .plain:
-            return Color.primary.opacity(0.08)
         }
     }
 
     private var styledMessage: AttributedString {
         var result = AttributedString()
         let text = line.message
-        let accent = isDark
-            ? Color(red: 0.36, green: 0.86, blue: 0.74)
-            : Color(red: 0.04, green: 0.54, blue: 0.42)
-
         var idx = text.startIndex
+
         while idx < text.endIndex {
             if let open = text[idx...].firstIndex(of: "【"),
                let close = text[open...].firstIndex(of: "】") {
                 if open > idx {
-                    result.append(highlightKeywords(String(text[idx..<open])))
+                    result.append(AttributedString(String(text[idx..<open])))
                 }
                 let endBracket = text.index(after: close)
                 var segment = AttributedString(String(text[open..<endBracket]))
-                segment.foregroundColor = accent
-                segment.font = .system(size: 12, weight: .semibold)
+                segment.foregroundColor = .blue
+                segment.font = .system(size: 12.5, weight: .semibold)
                 result.append(segment)
                 idx = endBracket
             } else {
-                result.append(highlightKeywords(String(text[idx...])))
+                result.append(AttributedString(String(text[idx...])))
                 break
             }
         }
         return result
-    }
-
-    private func highlightKeywords(_ plain: String) -> AttributedString {
-        var attr = AttributedString(plain)
-        let boldTerms = ["test is successful", "User-Agent", "successful", "failed"]
-        for term in boldTerms {
-            var searchStart = attr.startIndex
-            while let range = attr[searchStart...].range(of: term) {
-                attr[range].font = .system(size: 12, weight: .bold)
-                if term == "failed" {
-                    attr[range].foregroundColor = .red
-                }
-                searchStart = range.upperBound
-            }
-        }
-        return attr
     }
 }

@@ -453,8 +453,9 @@ struct USBFileView: View {
     @State private var loadingThumbKey: String?
     @State private var thumbnailTask: Task<Void, Never>?
 
-    // 传输进度状态
+    // 传输进度与原生 QuickLook 预览状态
     @State private var transfer: USBTransferState?
+    @State private var previewURL: URL?
 
     // 弹窗与上传
     @State private var pendingDeleteItems: [USBFileItem] = []
@@ -567,6 +568,8 @@ struct USBFileView: View {
             guard !Task.isCancelled else { return }
             await loadDirectory()
         }
+        // 原生 QuickLook 预览（图片 / 视频 / 文档统一走系统原生查看器，支持手势下滑退出）
+        .quickLookPreview($previewURL)
         // 相册选图/视频上传
         .photosPicker(
             isPresented: $showPhotoPicker,
@@ -640,6 +643,18 @@ struct USBFileView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .navBarTint()
                 } else {
+                    if !mount.isEmpty {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                showSearchBar.toggle()
+                                if !showSearchBar { searchText = "" }
+                            }
+                        } label: {
+                            Image(systemName: showSearchBar ? "xmark.circle" : "magnifyingglass")
+                        }
+                        .navBarTint()
+                    }
+
                     // 列表 / 网格切换
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) {
@@ -729,98 +744,75 @@ struct USBFileView: View {
         }
     }
 
-    // MARK: - 顶部紧凑一体化头部卡（存储条 + 面包屑 + 动作栏合一，全透明壁纸下清晰不割裂）
+    // MARK: - 顶部紧凑一体化头部卡（遵循全 App .cardSurface() 风格，自动右滚面包屑）
 
     private var compactHeaderCard: some View {
         let total = max(dfTotalBytes, 1)
         let ratio = min(1.0, max(0.0, Double(dfUsedBytes) / Double(total)))
 
-        return VStack(spacing: 9) {
-            // 第 1 行：紧凑存储容量 + 进度条
-            VStack(spacing: 6) {
+        return VStack(spacing: 10) {
+            VStack(spacing: 7) {
                 HStack(spacing: 8) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.blue.opacity(0.18))
-                            .frame(width: 24, height: 24)
-                        Image(systemName: "externaldrive.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.blue)
-                    }
+                    Image(systemName: "externaldrive.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.blue)
 
                     if mount.isEmpty {
                         Text("未检测到 U 盘")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                         Spacer()
                     } else {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text(USBFormat.bytes(dfUsedBytes))
-                                .font(.system(size: 14, weight: .bold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .monospacedDigit()
                             Text("/ \(USBFormat.bytes(dfTotalBytes))")
-                                .font(.system(size: 11.5))
+                                .font(UI.label())
                                 .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 4)
-                        Text("余 \(USBFormat.bytes(dfAvailBytes)) · \(items.count) 项")
-                            .font(.system(size: 11.5, weight: .medium))
+                        Text("可用 \(USBFormat.bytes(dfAvailBytes)) · \(items.count) 项")
+                            .font(UI.label())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-
-                    Button {
-                        Task { await loadDirectory() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Color.primary.opacity(0.08)))
-                    }
-                    .buttonStyle(.plain)
                 }
 
                 if !mount.isEmpty {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.primary.opacity(0.12))
+                            Capsule().fill(Color.primary.opacity(0.10))
                             Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: ratio > 0.88 ? [.orange, .red] : [.blue, Color(red: 0.24, green: 0.72, blue: 1.0)],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
+                                .fill(ratio > 0.88 ? Color.orange : Color.blue)
                                 .frame(width: max(5, geo.size.width * ratio))
                         }
                     }
-                    .frame(height: 4.5)
+                    .frame(height: 5)
                 }
             }
 
             if !mount.isEmpty {
                 CardRule()
 
-                // 第 2 行：面包屑 + 紧凑快捷按钮（搜索按需展开，不常驻占高度）
-                HStack(spacing: 6) {
+                // 占满整行的横向面包屑，切换目录自动滚到末尾避免截断
+                ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Button {
                                 navigateTo(depth: 0)
                             } label: {
-                                HStack(spacing: 3) {
+                                HStack(spacing: 4) {
                                     Image(systemName: "internaldrive")
                                         .font(.system(size: 10.5, weight: .semibold))
                                     Text("根目录")
-                                        .font(.system(size: 12, weight: path.isEmpty ? .semibold : .medium))
+                                        .font(.system(size: 12.5, weight: path.isEmpty ? .semibold : .medium))
                                 }
-                                .foregroundStyle(path.isEmpty ? .blue : .primary.opacity(0.8))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .foregroundStyle(path.isEmpty ? .blue : .secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
                                 .background(
                                     Capsule()
-                                        .fill(path.isEmpty ? Color.blue.opacity(0.18) : Color.primary.opacity(0.09))
+                                        .fill(path.isEmpty ? Color.blue.opacity(0.14) : Color.primary.opacity(0.07))
                                 )
                             }
                             .buttonStyle(.plain)
@@ -828,82 +820,46 @@ struct USBFileView: View {
                             ForEach(Array(path.enumerated()), id: \.offset) { idx, seg in
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.tertiary)
 
                                 let isLast = idx == path.count - 1
                                 Button {
                                     navigateTo(depth: idx + 1)
                                 } label: {
                                     Text(seg)
-                                        .font(.system(size: 12, weight: isLast ? .semibold : .medium))
-                                        .foregroundStyle(isLast ? .blue : .primary.opacity(0.8))
+                                        .font(.system(size: 12.5, weight: isLast ? .semibold : .medium))
+                                        .foregroundStyle(isLast ? .blue : .secondary)
                                         .lineLimit(1)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
                                         .background(
                                             Capsule()
-                                                .fill(isLast ? Color.blue.opacity(0.18) : Color.primary.opacity(0.09))
+                                                .fill(isLast ? Color.blue.opacity(0.14) : Color.primary.opacity(0.07))
                                         )
                                 }
                                 .buttonStyle(.plain)
                             }
+
+                            Color.clear.frame(width: 2, height: 1).id("USB_CRUMB_END")
                         }
                     }
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            showSearchBar.toggle()
-                            if !showSearchBar { searchText = "" }
+                    .onAppear {
+                        proxy.scrollTo("USB_CRUMB_END", anchor: .trailing)
+                    }
+                    .onChange(of: path) { _, _ in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("USB_CRUMB_END", anchor: .trailing)
                         }
-                    } label: {
-                        Image(systemName: showSearchBar ? "xmark" : "magnifyingglass")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(showSearchBar ? .blue : .primary.opacity(0.85))
-                            .frame(width: 28, height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(showSearchBar ? Color.blue.opacity(0.18) : Color.primary.opacity(0.09))
-                            )
                     }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        showPhotoPicker = true
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.blue)
-                            .frame(width: 28, height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.blue.opacity(0.16))
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        newFolderText = ""
-                        showNewFolder = true
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.blue)
-                            .frame(width: 28, height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.blue.opacity(0.16))
-                            )
-                    }
-                    .buttonStyle(.plain)
                 }
 
                 if showSearchBar {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 12))
+                            .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                         TextField("搜索当前目录文件…", text: $searchText)
-                            .font(.system(size: 13))
+                            .font(.system(size: 13.5))
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                         if !searchText.isEmpty {
@@ -916,25 +872,21 @@ struct USBFileView: View {
                         }
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 7)
                     .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.primary.opacity(0.08))
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.primary.opacity(0.07))
                     )
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .cardSurface()
     }
 
-    // MARK: - 网格视图（紧凑相册卡片，全透明壁纸下清晰一体）
+    // MARK: - 网格视图（紧凑相册卡片，遵循全 App 视觉风格）
 
     private var gridSection: some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
@@ -949,7 +901,6 @@ struct USBFileView: View {
                     handleTap(item)
                 } label: {
                     ZStack(alignment: .bottom) {
-                        // 正方形视觉主体
                         Color.clear
                             .aspectRatio(1, contentMode: .fit)
                             .overlay {
@@ -960,8 +911,7 @@ struct USBFileView: View {
                                         .transition(.opacity)
                                 } else {
                                     ZStack {
-                                        Rectangle().fill(.ultraThinMaterial)
-                                        Rectangle().fill(item.kind.tint.opacity(0.14))
+                                        Rectangle().fill(Color.primary.opacity(0.06))
                                         Image(systemName: item.kind.iconName)
                                             .font(.system(size: item.isDir ? 32 : 25, weight: .medium))
                                             .foregroundStyle(item.kind.tint)
@@ -971,7 +921,6 @@ struct USBFileView: View {
                             }
                             .clipped()
 
-                        // 视频居中播放徽标
                         if item.kind == .video {
                             Image(systemName: "play.circle.fill")
                                 .font(.system(size: 26))
@@ -981,7 +930,6 @@ struct USBFileView: View {
                                 .offset(y: -10)
                         }
 
-                        // 底部紧凑文字铭牌（深色渐变保证任何壁纸/图片上文字清晰可读）
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.name)
                                 .font(.system(size: 11, weight: .semibold))
@@ -999,13 +947,12 @@ struct USBFileView: View {
                         .padding(.bottom, 6)
                         .background(
                             LinearGradient(
-                                colors: [.clear, Color.black.opacity(0.72)],
+                                colors: [.clear, Color.black.opacity(0.68)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
 
-                        // 右上角：加密锁标 或 正在解码微环
                         HStack(spacing: 4) {
                             if isLoadingThumb {
                                 ProgressView()
@@ -1026,7 +973,6 @@ struct USBFileView: View {
                         .padding(6)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
 
-                        // 左上角：多选勾选圈
                         if selecting {
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                 .font(.system(size: 20, weight: .semibold))
@@ -1036,11 +982,11 @@ struct USBFileView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(
-                                isSelected ? Color.blue : Color.white.opacity(0.18),
+                                isSelected ? Color.blue : Color(.separator).opacity(0.35),
                                 lineWidth: isSelected ? 2.2 : 0.6
                             )
                     }
@@ -1049,6 +995,8 @@ struct USBFileView: View {
                 .contextMenu { itemContextMenu(for: item) }
             }
         }
+        .padding(10)
+        .cardSurface()
     }
 
     // MARK: - 列表视图（带缩略图、元数据与快捷菜单）
@@ -1145,13 +1093,9 @@ struct USBFileView: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-        }
+        .cardSurface()
     }
 
     // MARK: - 上下文菜单
@@ -1232,18 +1176,34 @@ struct USBFileView: View {
                         Button {
                             navigateTo(depth: path.count - 1)
                         } label: {
-                            Label("返回上一级", systemImage: "chevron.left")
-                                .font(.system(size: 13, weight: .medium))
+                            HStack(spacing: 5) {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("返回上一级")
+                                    .font(.system(size: 13.5, weight: .medium))
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(Capsule().fill(Color.primary.opacity(0.09)))
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.plain)
                     }
                     Button {
                         showPhotoPicker = true
                     } label: {
-                        Label("上传媒体", systemImage: "photo.badge.plus")
-                            .font(.system(size: 13, weight: .medium))
+                        HStack(spacing: 5) {
+                            Image(systemName: "photo.badge.plus")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text("上传媒体")
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(Color.blue))
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.plain)
                 }
                 .padding(.top, 4)
             }
@@ -1251,11 +1211,7 @@ struct USBFileView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
         .padding(.horizontal, 20)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-        }
+        .cardSurface()
     }
 
     // MARK: - 底部多选批量操作栏
@@ -1263,7 +1219,7 @@ struct USBFileView: View {
     private var batchActionBar: some View {
         let selected = displayedItems.filter { selectedIDs.contains($0.id) }
         let downloadable = selected.filter { !$0.isDir }
-        return HStack(spacing: 12) {
+        return HStack(spacing: 10) {
             Text("已选 \(selected.count) 项")
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(.primary)
@@ -1271,28 +1227,45 @@ struct USBFileView: View {
             Button {
                 Task { await shareItems(downloadable) }
             } label: {
-                Label("导出", systemImage: "square.and.arrow.up")
-                    .font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("导出")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color.primary.opacity(0.09)))
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.plain)
             .disabled(downloadable.isEmpty)
+            .opacity(downloadable.isEmpty ? 0.45 : 1)
 
-            Button(role: .destructive) {
+            Button {
                 pendingDeleteItems = selected
             } label: {
-                Label("删除", systemImage: "trash")
-                    .font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 4) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("删除")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color.red))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
+            .buttonStyle(.plain)
             .disabled(selected.isEmpty)
+            .opacity(selected.isEmpty ? 0.45 : 1)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.7)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7)
         }
         .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
         .padding(.horizontal, 16)
@@ -1663,7 +1636,7 @@ struct USBFileView: View {
             default: "准备预览"
             }
             let url = try await downloadAndDecryptToTemp(item, title: title)
-            USBQuickLookPresenter.present(url: url, title: item.name)
+            previewURL = url
         } catch is CancellationError {
             return
         } catch {
@@ -1934,61 +1907,6 @@ struct USBFileView: View {
 
     static func shQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-}
-
-// MARK: - iOS 原生 QuickLook 查看器（统一预览图片 / 视频 / 音频 / 文档）
-
-private final class USBQLItem: NSObject, QLPreviewItem {
-    let previewItemURL: URL?
-    let previewItemTitle: String?
-
-    init(url: URL, title: String) {
-        self.previewItemURL = url
-        self.previewItemTitle = title
-    }
-}
-
-private final class USBQuickLookPresenter: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
-    @MainActor private static var active: USBQuickLookPresenter?
-    private let item: USBQLItem
-
-    private init(url: URL, title: String) {
-        self.item = USBQLItem(url: url, title: title)
-    }
-
-    @MainActor
-    static func present(url: URL, title: String) {
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .first(where: { $0.activationState == .foregroundActive }),
-              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else {
-            return
-        }
-        let presenter = USBQuickLookPresenter(url: url, title: title)
-        active = presenter
-
-        let ql = QLPreviewController()
-        ql.dataSource = presenter
-        ql.delegate = presenter
-
-        var top = root
-        while let presented = top.presentedViewController { top = presented }
-        top.present(ql, animated: true)
-    }
-
-    func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
-        1
-    }
-
-    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
-        item
-    }
-
-    func previewControllerDidDismiss(_ controller: QLPreviewController) {
-        Task { @MainActor in
-            USBQuickLookPresenter.active = nil
-        }
     }
 }
 
