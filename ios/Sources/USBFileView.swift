@@ -568,7 +568,7 @@ struct USBFileView: View {
                     listSection
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, UI.pagePadding)
             .padding(.top, 8)
             .padding(.bottom, selecting ? 92 : UI.pageBottomPadding)
             .background(ScrollBounceTuning())
@@ -936,9 +936,7 @@ struct USBFileView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .cardSurface()
+        .cardSurface(horizontal: 14, top: 12, bottom: 12)
     }
 
     // MARK: - 网格视图（紧凑相册卡片，遵循全 App 视觉风格）
@@ -1053,8 +1051,7 @@ struct USBFileView: View {
                 .contextMenu { itemContextMenu(for: item) }
             }
         }
-        .padding(10)
-        .cardSurface()
+        .cardSurface(horizontal: 10, top: 10, bottom: 10)
     }
 
     // MARK: - 列表视图（带缩略图、元数据与快捷菜单）
@@ -1154,9 +1151,7 @@ struct USBFileView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .cardSurface()
+        .cardSurface(horizontal: 14, top: 6, bottom: 6)
     }
 
     // MARK: - 上下文菜单
@@ -1270,9 +1265,7 @@ struct USBFileView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 36)
-        .padding(.horizontal, 20)
-        .cardSurface()
+        .cardSurface(horizontal: 20, top: 36, bottom: 36)
     }
 
     // MARK: - 底部多选批量操作栏

@@ -227,14 +227,16 @@ struct GlassCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return content
-            .padding(padding)
+            .padding(.horizontal, opaque ? padding : UI.adaptiveHorizontal(padding))
+            .padding(.vertical, padding)
             .background {
                 AdaptiveFill(shape: shape,
                              color: Color(.secondarySystemGroupedBackground),
                              forceOpaque: opaque)
             }
             .overlay {
-                AdaptiveBorder(shape: shape, width: 0.5, strength: 0.55,
+                AdaptiveBorder(shape: shape, width: 0.5,
+                               strength: opaque ? 0.55 : 0.55 * BackgroundImageStore.shared.cardBorderFade,
                                forceOpaque: opaque)
             }
     }

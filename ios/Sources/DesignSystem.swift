@@ -43,7 +43,7 @@ enum UI {
     static let badgeSize: CGFloat = 10
 
     // 间距
-    static let pagePadding: CGFloat = 18
+    static let pagePadding: CGFloat = 14
     static let pageTopPadding: CGFloat = 12
     static let pageBottomPadding: CGFloat = 28
     static let pagedBarBottomPadding: CGFloat = 8
@@ -51,6 +51,12 @@ enum UI {
     static let cardSpacing: CGFloat = 14
     static let cardRadius: CGFloat = 20
     static let rowPadding: CGFloat = 10
+
+    /// 按当前壁纸透明度自适应卡片水平内边距：不透明时返回原值，全透明时收敛至 ~2pt，
+    /// 使内容边缘与页面大标题（~16pt）对齐、不再往中间挤压。
+    static func adaptiveHorizontal(_ base: CGFloat) -> CGFloat {
+        (base * BackgroundImageStore.shared.cardInsetScale).rounded()
+    }
 
     // 字号快捷方式（写法统一成 UI.row(.semibold)，读代码时不用猜这是哪一档）
     static func hero(_ weight: Font.Weight = .semibold) -> Font {
@@ -221,8 +227,10 @@ struct CardSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
+        let hPad = UI.adaptiveHorizontal(horizontal)
+        let borderStrength = 0.45 * BackgroundImageStore.shared.cardBorderFade
         return content
-            .padding(.horizontal, horizontal)
+            .padding(.horizontal, hPad)
             .padding(.top, top)
             .padding(.bottom, bottom)
             .background {
@@ -230,7 +238,7 @@ struct CardSurfaceModifier: ViewModifier {
                              color: Color(.secondarySystemGroupedBackground))
             }
             .overlay {
-                AdaptiveBorder(shape: shape, width: 0.6, strength: 0.45)
+                AdaptiveBorder(shape: shape, width: 0.6, strength: borderStrength)
             }
     }
 }

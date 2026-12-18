@@ -255,7 +255,7 @@ struct NetworkView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, UI.adaptiveHorizontal(14))
         .padding(.top, 18)
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity)
@@ -1170,7 +1170,7 @@ struct NetworkView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, UI.adaptiveHorizontal(14))
         .padding(.top, 18)
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity)

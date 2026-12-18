@@ -25,6 +25,11 @@ final class BackgroundImageStore {
     /// 缓存好的卡片/行底填充不透明度与边框不透明度，消除全仓 `@AppStorage` 扇出订阅。
     var surfaceFillAlpha: Double = 1
     var surfaceOutlineAlpha: Double = 1
+    /// 卡片水平内边距缩放系数：不透明时保持 1.0，高透明/全透明（底板隐身）时平滑收缩至 0.14，
+    /// 消除「页边距 + 卡内边距」双重缩进导致的模块过窄问题。
+    var cardInsetScale: CGFloat = 1
+    /// 大卡片外框淡出系数：全透明时卡片边框隐身，避免贴字画框（按钮轮廓仍由 surfaceOutlineAlpha 保持）。
+    var cardBorderFade: Double = 1
 
     /// 设置页左上角那枚 54pt 的小图。
     ///
@@ -149,8 +154,23 @@ final class BackgroundImageStore {
     private func syncSurfaceAlpha() {
         let nextFill = SurfaceAlpha.fill(on: isOn, value: opacity)
         let nextOutline = SurfaceAlpha.outline(on: isOn, value: opacity)
+        let nextInsetScale: CGFloat
+        if nextFill >= 0.30 {
+            nextInsetScale = 1.0
+        } else {
+            let t = max(0, min(1, nextFill / 0.30))
+            nextInsetScale = CGFloat(0.14 + 0.86 * t)
+        }
+        let nextBorderFade: Double
+        if nextFill >= 0.15 {
+            nextBorderFade = 1.0
+        } else {
+            nextBorderFade = max(0, min(1, nextFill / 0.15))
+        }
         if surfaceFillAlpha != nextFill { surfaceFillAlpha = nextFill }
         if surfaceOutlineAlpha != nextOutline { surfaceOutlineAlpha = nextOutline }
+        if cardInsetScale != nextInsetScale { cardInsetScale = nextInsetScale }
+        if cardBorderFade != nextBorderFade { cardBorderFade = nextBorderFade }
     }
 
     /// 当前设备屏幕物理像素长边上限，用于生成刚好够清且最小内存/纹理开销的壁纸。
