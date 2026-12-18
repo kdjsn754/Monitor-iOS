@@ -4109,7 +4109,8 @@ private struct NetVap {
             title: "启动 OpenClash",
             subtitle: currentConfigName.isEmpty ? "正在启动代理内核" : "配置：\(currentConfigName)",
             startLine: "开始启动 OpenClash 服务…",
-            successSummary: "OpenClash 启动完成"
+            successSummary: "OpenClash 启动完成",
+            waitForStartFinish: true
         )
     }
 
@@ -4124,7 +4125,8 @@ private struct NetVap {
             title: "关闭 OpenClash",
             subtitle: "正在停止代理内核与规则",
             startLine: "开始停止 OpenClash 服务…",
-            successSummary: "OpenClash 已安全关闭"
+            successSummary: "OpenClash 已安全关闭",
+            waitForStartFinish: false
         )
     }
 
@@ -4134,7 +4136,8 @@ private struct NetVap {
             title: "重启 OpenClash",
             subtitle: currentConfigName.isEmpty ? "正在重新加载内核与规则" : "配置：\(currentConfigName)",
             startLine: "开始重启 OpenClash 服务…",
-            successSummary: "OpenClash 重启完成"
+            successSummary: "OpenClash 重启完成",
+            waitForStartFinish: true
         )
     }
 
@@ -4150,7 +4153,8 @@ private struct NetVap {
             title: "切换代理模式",
             subtitle: "目标模式：\(label)",
             startLine: "写入代理模式【\(label)】并重启 OpenClash…",
-            successSummary: "已切换至\(label)"
+            successSummary: "已切换至\(label)",
+            waitForStartFinish: true
         )
     }
 
@@ -4161,7 +4165,8 @@ private struct NetVap {
             title: "切换配置文件",
             subtitle: name,
             startLine: "切换配置文件为【\(name)】并重启 OpenClash…",
-            successSummary: "已切换配置【\(name)】"
+            successSummary: "已切换配置【\(name)】",
+            waitForStartFinish: true
         )
     }
 
@@ -4698,9 +4703,10 @@ private struct NetVap {
                 session.appendLocal("当前配置已更新，正在重启 OpenClash 使配置生效…", level: .tip)
                 let restartCmd = streamedOpenClashActionCommand(
                     body: "/etc/init.d/openclash restart",
-                    maxSeconds: 60
+                    maxSeconds: 60,
+                    waitForStartFinish: true
                 )
-                _ = try? await executeStreaming(restartCmd, timeout: 70) { rawLine in
+                _ = try? await executeStreaming(restartCmd, timeout: 85) { rawLine in
                     if rawLine.hasPrefix("@@LOG@@") {
                         let text = String(rawLine.dropFirst(7))
                         Task { @MainActor in
@@ -4746,7 +4752,8 @@ private struct NetVap {
         title: String,
         subtitle: String,
         startLine: String,
-        successSummary: String
+        successSummary: String,
+        waitForStartFinish: Bool = false
     ) async {
         guard connected, !busy else { return }
         busy = true
@@ -4761,8 +4768,12 @@ private struct NetVap {
         await ensureOpenClashI18nLoaded()
 
         do {
-            let cmd = streamedOpenClashActionCommand(body: body, maxSeconds: 60)
-            let output = try await executeStreaming(cmd, timeout: 70) { rawLine in
+            let cmd = streamedOpenClashActionCommand(
+                body: body,
+                maxSeconds: 60,
+                waitForStartFinish: waitForStartFinish
+            )
+            let output = try await executeStreaming(cmd, timeout: 85) { rawLine in
                 if rawLine.hasPrefix("@@LOG@@") {
                     let text = String(rawLine.dropFirst(7))
                     Task { @MainActor in
@@ -4776,7 +4787,7 @@ private struct NetVap {
                 .map { String($0.dropFirst(8)).trimmingCharacters(in: .whitespacesAndNewlines) }
             let rc = Int(rcLine ?? "0") ?? 0
 
-            try? await Task.sleep(for: .milliseconds(800))
+            try? await Task.sleep(for: .milliseconds(400))
             await refreshOpenClash()
             status = "已连接"
 
@@ -4797,13 +4808,22 @@ private struct NetVap {
         }
     }
 
-    /// 构造流式跟踪 `/tmp/openclash_start.log` 的通用动作脚本（对齐 OpenClash 官方 `log.sh` / `action_start`）：
-    /// 每次操作前清空单次会话日志 `/tmp/openclash_start.log`，只吐本次操作产生的干净日志，不混入后台 watchdog。
-    private func streamedOpenClashActionCommand(body: String, maxSeconds: Int = 60) -> String {
+    /// 构造流式跟踪 `/tmp/openclash.log` 增量行的动作脚本：
+    /// 1. 仅读取操作前 `base` 行之后的新增行（不混入历史日志），并过滤 `[Watchdog]` 杂讯，
+    ///    确保 Ruby 覆写脚本（Fake-IP-Filter）与异步防火墙脚本日志 100% 不遗漏；
+    /// 2. 启动/重启类操作在 `/etc/init.d/openclash` 退出后，继续等待异步收尾日志直至看到
+    ///    `OpenClash Start Successful` / 失败终态，或连续静默 2.5s（最长兜底 18s）。
+    private func streamedOpenClashActionCommand(
+        body: String,
+        maxSeconds: Int = 60,
+        waitForStartFinish: Bool = false
+    ) -> String {
+        let waitFlag = waitForStartFinish ? "1" : "0"
         return """
-        LOGF=/tmp/openclash_start.log
-        : > "$LOGF" 2>/dev/null
-        cur=0
+        LOGF=/tmp/openclash.log
+        base=$(wc -l < "$LOGF" 2>/dev/null); [ -n "$base" ] || base=0
+        cur=$base
+        seen_finish=0
         RCF="/tmp/oc_act_$$.rc"
         OUTF="/tmp/oc_act_$$.out"
         rm -f "$RCF" "$OUTF"
@@ -4813,14 +4833,20 @@ private struct NetVap {
         ticks=0
         max_ticks=\(maxSeconds * 4)
         emit_new() {
+          emitted=0
           [ -f "$LOGF" ] || return
           now=$(wc -l < "$LOGF" 2>/dev/null); [ -n "$now" ] || now=0
           if [ "$now" -lt "$cur" ]; then cur=0; fi
           if [ "$now" -gt "$cur" ]; then
             sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | while IFS= read -r ln; do
+              case "$ln" in *"[Watchdog]"*) continue ;; esac
               printf '@@LOG@@%s\\n' "$ln"
             done
+            if sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | grep -Eq 'OpenClash Start Successful|Start Failed|启动成功|启动失败'; then
+              seen_finish=1
+            fi
             cur=$now
+            emitted=1
           fi
         }
         while kill -0 "$pid" 2>/dev/null; do
@@ -4830,7 +4856,23 @@ private struct NetVap {
         done
         wait "$pid" 2>/dev/null
         emit_new
-        if [ "$cur" -eq 0 ] && [ -s "$OUTF" ]; then
+        if [ "\(waitFlag)" = "1" ] && [ "$seen_finish" -eq 0 ]; then
+          tail_ticks=0
+          idle_ticks=0
+          while [ "$tail_ticks" -lt 72 ]; do
+            if [ "$HAS_USLEEP" -eq 1 ]; then usleep 250000; step=1; else sleep 1; step=4; fi
+            tail_ticks=$((tail_ticks+step))
+            emit_new
+            [ "$seen_finish" -eq 1 ] && break
+            if [ "$emitted" -eq 1 ]; then
+              idle_ticks=0
+            else
+              idle_ticks=$((idle_ticks+step))
+              [ "$idle_ticks" -ge 28 ] && break
+            fi
+          done
+        fi
+        if [ "$cur" -eq "$base" ] && [ -s "$OUTF" ]; then
           tail -n 12 "$OUTF" 2>/dev/null | while IFS= read -r ln; do
             printf '@@LOG@@%s\\n' "$ln"
           done
@@ -4842,14 +4884,14 @@ private struct NetVap {
         """
     }
 
-    /// 构造流式订阅更新脚本：边运行 `openclash.sh` 边实时吐出单次会话日志 `/tmp/openclash_start.log`，
+    /// 构造流式订阅更新脚本：增量跟踪 `/tmp/openclash.log`（过滤 `[Watchdog]`），
     /// 末尾照旧输出 `@@RC` / `@@FILE` / `@@OCLOG` / `@@SUBLOG` 供 `parseSubscriptionDownload` 复用。
     private func streamedSubscriptionDownloadCommand(_ name: String) -> String {
         let cfg = shQuote("/etc/openclash/config/\(name).yaml")
         return lowPriority("""
-        LOGF=/tmp/openclash_start.log
-        : > "$LOGF" 2>/dev/null
-        cur=0
+        LOGF=/tmp/openclash.log
+        base=$(wc -l < "$LOGF" 2>/dev/null); [ -n "$base" ] || base=0
+        cur=$base
         B=/bin/bash
         [ -x "$B" ] || B=$(command -v bash 2>/dev/null)
         [ -n "$B" ] || B=/bin/sh
@@ -4874,6 +4916,7 @@ private struct NetVap {
             if [ "$now" -lt "$cur" ]; then cur=0; fi
             if [ "$now" -gt "$cur" ]; then
               sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | while IFS= read -r ln; do
+                case "$ln" in *"[Watchdog]"*) continue ;; esac
                 printf '@@LOG@@%s\\n' "$ln"
               done
               cur=$now
@@ -4897,7 +4940,7 @@ private struct NetVap {
             echo "$t"
           fi
           echo @@OCLOG
-          tail -n 12 "$LOGF" 2>/dev/null
+          tail -n +$((base+1)) "$LOGF" 2>/dev/null | tail -n 12
           echo @@SUBLOG
           tail -n 8 /tmp/oc_sub.log 2>/dev/null
         fi

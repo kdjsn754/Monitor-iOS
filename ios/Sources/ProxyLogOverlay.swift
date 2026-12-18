@@ -503,7 +503,7 @@ struct ProxyLogOverlayView: View {
                     .padding(.vertical, 12)
                 }
             }
-            .frame(height: 228)
+            .frame(height: 270)
             .onChange(of: session.lines.count) { _, _ in
                 withAnimation(.easeOut(duration: 0.16)) {
                     proxy.scrollTo("PROXY_LOG_BOTTOM", anchor: .bottom)
