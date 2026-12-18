@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import PhotosUI
-import AVKit
 import QuickLook
 import CryptoKit
 import CommonCrypto
@@ -454,11 +453,8 @@ struct USBFileView: View {
     @State private var loadingThumbKey: String?
     @State private var thumbnailTask: Task<Void, Never>?
 
-    // 传输与媒体预览状态
+    // 传输进度状态
     @State private var transfer: USBTransferState?
-    @State private var galleryIndex: Int?
-    @State private var videoItem: USBVideoPayload?
-    @State private var quickLookPayload: USBQuickLookPayload?
 
     // 弹窗与上传
     @State private var pendingDeleteItems: [USBFileItem] = []
@@ -520,10 +516,6 @@ struct USBFileView: View {
         }
     }
 
-    private var imageItemsInFolder: [USBFileItem] {
-        displayedItems.filter { $0.kind == .image }
-    }
-
     var body: some View {
         ScrollView {
             VStack(spacing: 10) {
@@ -574,29 +566,6 @@ struct USBFileView: View {
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }
             await loadDirectory()
-        }
-        // 图片全屏画廊
-        .fullScreenCover(isPresented: Binding(
-            get: { galleryIndex != nil },
-            set: { if !$0 { galleryIndex = nil } }
-        )) {
-            if let idx = galleryIndex, !imageItemsInFolder.isEmpty {
-                USBMediaGalleryView(
-                    images: imageItemsInFolder,
-                    initialIndex: min(idx, imageItemsInFolder.count - 1),
-                    absDir: absDir,
-                    cryptoKey: cryptoKey,
-                    model: model
-                )
-            }
-        }
-        // 原生视频播放器
-        .fullScreenCover(item: $videoItem) { payload in
-            USBVideoPlayerSheet(payload: payload)
-        }
-        // 文档 / 音频 QuickLook 预览
-        .sheet(item: $quickLookPayload) { payload in
-            USBQuickLookSheet(url: payload.url, title: payload.title)
         }
         // 相册选图/视频上传
         .photosPicker(
@@ -1485,16 +1454,7 @@ struct USBFileView: View {
     }
 
     private func openItem(_ item: USBFileItem) {
-        switch item.kind {
-        case .image:
-            if let idx = imageItemsInFolder.firstIndex(of: item) {
-                galleryIndex = idx
-            }
-        case .video:
-            Task { await openVideo(item) }
-        default:
-            Task { await openQuickLook(item) }
-        }
+        Task { await openQuickLook(item) }
     }
 
     // MARK: - 路由器命令与数据读写
@@ -1630,14 +1590,24 @@ struct USBFileView: View {
         }
     }
 
-    /// 流式下载并自动判断解密（AGW1 密文边解边写，明文直接落盘），返回解密后的本地临时 URL。
+    /// 流式下载并自动判断解密（AGW1 密文边解边写，明文直接落盘），支持同文件二次打开秒命中缓存。
     private func downloadAndDecryptToTemp(_ item: USBFileItem, title: String) async throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("usb-cache", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let baseDir = FileManager.default.temporaryDirectory.appendingPathComponent("usb-cache", isDirectory: true)
+        let keySig = "\(absDir)/\(item.name)#\(item.size)#\(item.mtime)"
+        let hashHex = SHA256.hash(data: Data(keySig.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let itemDir = baseDir.appendingPathComponent(hashHex, isDirectory: true)
+        try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
 
         let safeName = item.playbackFileName.replacingOccurrences(of: "/", with: "_")
-        let finalURL = dir.appendingPathComponent(safeName)
-        let rawURL = dir.appendingPathComponent("raw-\(UUID().uuidString)")
+        let finalURL = itemDir.appendingPathComponent(safeName)
+
+        // 若本地缓存已存在非空解密文件，直接 0ms 复用
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: finalURL.path),
+           let sz = attrs[.size] as? Int64, sz > 0 {
+            return finalURL
+        }
+
+        let rawURL = itemDir.appendingPathComponent("raw-\(UUID().uuidString)")
 
         transfer = USBTransferState(
             title: title,
@@ -1674,7 +1644,6 @@ struct USBFileView: View {
         }.value
         try? FileManager.default.removeItem(at: rawURL)
 
-        // 如果解密后识别到真实扩展名且原文件无扩展名，补上扩展名
         if let realExt = result.ext, !realExt.isEmpty,
            (finalURL.pathExtension).isEmpty {
             let renamed = finalURL.appendingPathExtension(realExt)
@@ -1685,23 +1654,16 @@ struct USBFileView: View {
         return finalURL
     }
 
-    private func openVideo(_ item: USBFileItem) async {
-        actionError = nil
-        do {
-            let url = try await downloadAndDecryptToTemp(item, title: "准备播放视频")
-            videoItem = USBVideoPayload(url: url, title: item.name, wasEncrypted: item.encrypted)
-        } catch is CancellationError {
-            return
-        } catch {
-            actionError = "视频加载失败：\(error.localizedDescription)"
-        }
-    }
-
     private func openQuickLook(_ item: USBFileItem) async {
         actionError = nil
         do {
-            let url = try await downloadAndDecryptToTemp(item, title: "准备预览")
-            quickLookPayload = USBQuickLookPayload(url: url, title: item.name)
+            let title: String = switch item.kind {
+            case .image: "正在加载图片"
+            case .video: "正在加载视频"
+            default: "准备预览"
+            }
+            let url = try await downloadAndDecryptToTemp(item, title: title)
+            USBQuickLookPresenter.present(url: url, title: item.name)
         } catch is CancellationError {
             return
         } catch {
@@ -1975,346 +1937,57 @@ struct USBFileView: View {
     }
 }
 
-// MARK: - 全屏沉浸式图片画廊（支持左右滑动、双指缩放、自动解密、保存相册）
+// MARK: - iOS 原生 QuickLook 查看器（统一预览图片 / 视频 / 音频 / 文档）
 
-private struct USBMediaGalleryView: View {
-    let images: [USBFileItem]
-    let initialIndex: Int
-    let absDir: String
-    let cryptoKey: Data?
-    let model: AppModel
+private final class USBQLItem: NSObject, QLPreviewItem {
+    let previewItemURL: URL?
+    let previewItemTitle: String?
 
-    @Environment(\.dismiss) private var dismiss
-    @State private var currentIndex: Int = 0
-    @State private var loadedImages: [String: UIImage] = [:]
-    @State private var loadedData: [String: Data] = [:]
-    @State private var errors: [String: String] = [:]
-    @State private var toast: String?
-
-    private var currentItem: USBFileItem {
-        images[min(max(currentIndex, 0), images.count - 1)]
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            TabView(selection: $currentIndex) {
-                ForEach(Array(images.enumerated()), id: \.element.id) { idx, item in
-                    ZStack {
-                        if let img = loadedImages[item.id] {
-                            USBZoomableImage(image: img)
-                        } else if let err = errors[item.id] {
-                            VStack(spacing: 10) {
-                                Image(systemName: "exclamationmark.triangle")
-                                    .font(.system(size: 32))
-                                    .foregroundStyle(.orange)
-                                Text(err)
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.white.opacity(0.8))
-                                    .multilineTextAlignment(.center)
-                                Button("重试") {
-                                    errors[item.id] = nil
-                                    Task { await loadFullImage(item) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-                            .padding(24)
-                        } else {
-                            VStack(spacing: 10) {
-                                ProgressView()
-                                    .tint(.white)
-                                Text(item.encrypted ? "正在加载并自动解密…" : "正在加载原图…")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
-                        }
-                    }
-                    .tag(idx)
-                    .task(id: currentIndex) {
-                        if abs(idx - currentIndex) <= 1 {
-                            await loadFullImage(item)
-                        }
-                    }
-                }
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .ignoresSafeArea()
-
-            // 顶部信息与操作栏
-            VStack {
-                HStack(spacing: 12) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color.black.opacity(0.5)))
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(currentItem.name)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        HStack(spacing: 6) {
-                            Text("\(currentIndex + 1) / \(images.count)")
-                            Text("·")
-                            Text(USBFormat.bytes(currentItem.size))
-                            if currentItem.encrypted {
-                                Text("·")
-                                Label("已自动解密", systemImage: "lock.open.fill")
-                            }
-                        }
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.75))
-                    }
-
-                    Spacer()
-
-                    if let img = loadedImages[currentItem.id] {
-                        Button {
-                            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
-                            showToast("已保存到系统相册")
-                        } label: {
-                            Image(systemName: "square.and.arrow.down")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(Color.black.opacity(0.5)))
-                        }
-
-                        Button {
-                            shareCurrent()
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(Color.black.opacity(0.5)))
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                Spacer()
-            }
-
-            if let toast {
-                VStack {
-                    Spacer()
-                    Text(toast)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 9)
-                        .background(Capsule().fill(Color.black.opacity(0.72)))
-                        .padding(.bottom, 34)
-                }
-            }
-        }
-        .onAppear {
-            currentIndex = initialIndex
-        }
-    }
-
-    private func loadFullImage(_ item: USBFileItem) async {
-        if loadedImages[item.id] != nil { return }
-        let remotePath = absDir + "/" + item.name
-        let cmd = "cat \(USBFileView.shQuote(remotePath)) 2>/dev/null"
-        do {
-            let raw = try await model.executeData(cmd, timeout: 90)
-            guard !raw.isEmpty else {
-                errors[item.id] = "图片内容为空"
-                return
-            }
-            let (plain, _, _) = try USBAGW1Crypto.decryptDataIfNeeded(raw, key: cryptoKey)
-            guard let img = UIImage(data: plain) else {
-                errors[item.id] = "无法解码此图片格式"
-                return
-            }
-            loadedImages[item.id] = img
-            loadedData[item.id] = plain
-        } catch {
-            errors[item.id] = error.localizedDescription
-        }
-    }
-
-    private func shareCurrent() {
-        guard let data = loadedData[currentItem.id] else { return }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("usb-share", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(currentItem.playbackFileName.replacingOccurrences(of: "/", with: "_"))
-        try? data.write(to: url, options: .atomic)
-        USBSharePresenter.present([url], subject: currentItem.name)
-    }
-
-    private func showToast(_ text: String) {
-        toast = text
-        Task {
-            try? await Task.sleep(for: .seconds(1.8))
-            if toast == text { toast = nil }
-        }
+    init(url: URL, title: String) {
+        self.previewItemURL = url
+        self.previewItemTitle = title
     }
 }
 
-private struct USBZoomableImage: View {
-    let image: UIImage
-    @State private var scale: CGFloat = 1
-    @State private var lastScale: CGFloat = 1
+private final class USBQuickLookPresenter: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+    @MainActor private static var active: USBQuickLookPresenter?
+    private let item: USBQLItem
 
-    var body: some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .scaleEffect(scale)
-            .gesture(
-                MagnificationGesture()
-                    .onChanged { value in
-                        scale = min(max(lastScale * value, 1), 5)
-                    }
-                    .onEnded { _ in
-                        lastScale = scale
-                    }
-            )
-            .onTapGesture(count: 2) {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                    if scale > 1.05 {
-                        scale = 1
-                        lastScale = 1
-                    } else {
-                        scale = 2.5
-                        lastScale = 2.5
-                    }
-                }
-            }
-    }
-}
-
-// MARK: - 原生视频播放器弹窗
-
-private struct USBVideoPayload: Identifiable {
-    let id = UUID()
-    let url: URL
-    let title: String
-    let wasEncrypted: Bool
-}
-
-private struct USBVideoPlayerSheet: View {
-    let payload: USBVideoPayload
-    @Environment(\.dismiss) private var dismiss
-    @State private var player: AVPlayer?
-    @State private var toast: String?
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let player {
-                    VideoPlayer(player: player)
-                        .ignoresSafeArea(edges: .bottom)
-                }
-                if let toast {
-                    VStack {
-                        Spacer()
-                        Text(toast)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(Capsule().fill(Color.black.opacity(0.72)))
-                            .padding(.bottom, 30)
-                    }
-                }
-            }
-            .navigationTitle(payload.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        Button {
-                            UISaveVideoAtPathToSavedPhotosAlbum(payload.url.path, nil, nil, nil)
-                            toast = "已保存到系统相册"
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.8))
-                                toast = nil
-                            }
-                        } label: {
-                            Image(systemName: "square.and.arrow.down")
-                        }
-                        Button {
-                            USBSharePresenter.present([payload.url], subject: payload.title)
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                        }
-                    }
-                }
-            }
-        }
-        .onAppear {
-            let p = AVPlayer(url: payload.url)
-            player = p
-            p.play()
-        }
-        .onDisappear {
-            player?.pause()
-            player = nil
-        }
-    }
-}
-
-// MARK: - QuickLook 预览
-
-private struct USBQuickLookPayload: Identifiable {
-    let id = UUID()
-    let url: URL
-    let title: String
-}
-
-private struct USBQuickLookSheet: View {
-    let url: URL
-    let title: String
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            USBQLRepresentable(url: url)
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("完成") { dismiss() }
-                    }
-                }
-        }
-    }
-}
-
-private struct USBQLRepresentable: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> QLPreviewController {
-        let vc = QLPreviewController()
-        vc.dataSource = context.coordinator
-        return vc
+    private init(url: URL, title: String) {
+        self.item = USBQLItem(url: url, title: title)
     }
 
-    func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {}
+    @MainActor
+    static func present(url: URL, title: String) {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else {
+            return
+        }
+        let presenter = USBQuickLookPresenter(url: url, title: title)
+        active = presenter
 
-    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+        let ql = QLPreviewController()
+        ql.dataSource = presenter
+        ql.delegate = presenter
 
-    final class Coordinator: NSObject, QLPreviewControllerDataSource {
-        let url: URL
-        init(url: URL) { self.url = url }
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
-            url as NSURL
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
+        top.present(ql, animated: true)
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
+        1
+    }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        item
+    }
+
+    func previewControllerDidDismiss(_ controller: QLPreviewController) {
+        Task { @MainActor in
+            USBQuickLookPresenter.active = nil
         }
     }
 }
