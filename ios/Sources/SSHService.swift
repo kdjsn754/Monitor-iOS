@@ -349,6 +349,90 @@ final class SSHService: @unchecked Sendable {
         }
     }
 
+    /// 流式执行命令：每收到完整一行就实时回调 `onLine`，同时返回全部输出。
+    func executeStreaming(
+        _ command: String,
+        timeout: TimeInterval = 90,
+        onLine: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+            queue.async {
+                do {
+                    let result = try self.executeStreamingLocked(command, timeout: timeout, onLine: onLine)
+                    continuation.resume(returning: result)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// 执行命令并返回原始二进制 stdout（不走 UTF-8 解码，也不做 base64 膨胀）。
+    func executeData(
+        _ command: String,
+        timeout: TimeInterval = 60,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> Data {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+            queue.async {
+                do {
+                    let data = try self.executeDataLocked(command, timeout: timeout, onProgress: onProgress)
+                    continuation.resume(returning: data)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// 执行命令并将原始二进制 stdout 分块流式写入本地文件（适合大图/大视频，恒定内存占用）。
+    func executeToFile(
+        _ command: String,
+        destination: URL,
+        timeout: TimeInterval = 240,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> Int64 {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int64, Error>) in
+            queue.async {
+                do {
+                    let written = try self.executeToFileLocked(
+                        command,
+                        destination: destination,
+                        timeout: timeout,
+                        onProgress: onProgress
+                    )
+                    continuation.resume(returning: written)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// 执行命令并通过 stdin 发送原始二进制数据（用于 U 盘高速二进制上传）。
+    func executeWithStdin(
+        _ command: String,
+        input: Data,
+        timeout: TimeInterval = 240,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> String {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+            queue.async {
+                do {
+                    let output = try self.executeWithStdinLocked(
+                        command,
+                        input: input,
+                        timeout: timeout,
+                        onProgress: onProgress
+                    )
+                    continuation.resume(returning: output)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     /// 同步版 `execute`：调用方保证自己已经在 `queue` 上（probe 直接用它）。
     ///
     /// `floor` 是 EAGAIN 重试窗口的下限，默认 5 秒（普通采集命令至少给 5 秒的余地）；
@@ -426,6 +510,284 @@ final class SSHService: @unchecked Sendable {
                 usleep(20_000)
             } else {
                 throw AppError.message("读取 SSH 输出失败：\(Self.lastError(session))")
+            }
+        }
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    private func openExecChannelLocked(_ command: String) throws -> (OpaquePointer, OpaquePointer) {
+        guard let session = self.session else {
+            throw AppError.notConnected
+        }
+        guard let channel = "session".withCString({ channelType in
+            libssh2_channel_open_ex(
+                session,
+                channelType,
+                7,
+                2 * 1024 * 1024,
+                32768,
+                nil,
+                0
+            )
+        }) else {
+            throw AppError.message("打开 SSH 通道失败：\(Self.lastError(session))")
+        }
+        let execResult = command.withCString { pointer in
+            "exec".withCString { request in
+                libssh2_channel_process_startup(
+                    channel,
+                    request,
+                    4,
+                    pointer,
+                    UInt32(command.utf8.count)
+                )
+            }
+        }
+        guard execResult == 0 else {
+            libssh2_channel_free(channel)
+            throw AppError.message("执行 SSH 命令失败：\(Self.lastError(session))")
+        }
+        return (session, channel)
+    }
+
+    private func executeStreamingLocked(
+        _ command: String,
+        timeout: TimeInterval,
+        onLine: @escaping @Sendable (String) -> Void
+    ) throws -> String {
+        let (session, channel) = try openExecChannelLocked(command)
+        defer { libssh2_channel_free(channel) }
+
+        var output = Data()
+        output.reserveCapacity(16 * 1024)
+        var lineBuffer = Data()
+        var buffer = [CChar](repeating: 0, count: 8 * 1024)
+        let deadline = Date().addingTimeInterval(max(timeout, 5))
+
+        while true {
+            if Date() >= deadline {
+                throw AppError.message("读取 SSH 流式输出超时")
+            }
+            let read = buffer.withUnsafeMutableBufferPointer { pointer in
+                libssh2_channel_read_ex(channel, 0, pointer.baseAddress, pointer.count)
+            }
+            if read > 0 {
+                buffer.withUnsafeBufferPointer { ptr in
+                    ptr.withMemoryRebound(to: UInt8.self) { bytes in
+                        guard let base = bytes.baseAddress else { return }
+                        output.append(base, count: read)
+                        lineBuffer.append(base, count: read)
+                    }
+                }
+                while let nl = lineBuffer.firstIndex(of: 0x0A) {
+                    let chunk = lineBuffer.subdata(in: 0..<nl)
+                    lineBuffer.removeSubrange(0...nl)
+                    var line = String(decoding: chunk, as: UTF8.self)
+                    if line.hasSuffix("\r") { line.removeLast() }
+                    onLine(line)
+                }
+            } else if read == 0 {
+                break
+            } else if read == Int(LIBSSH2_ERROR_EAGAIN) {
+                if Date() >= deadline {
+                    throw AppError.message("读取 SSH 流式输出超时")
+                }
+                usleep(20_000)
+            } else {
+                throw AppError.message("读取 SSH 输出失败：\(Self.lastError(session))")
+            }
+        }
+
+        if !lineBuffer.isEmpty {
+            var line = String(decoding: lineBuffer, as: UTF8.self)
+            if line.hasSuffix("\r") { line.removeLast() }
+            if !line.isEmpty { onLine(line) }
+        }
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    private func executeDataLocked(
+        _ command: String,
+        timeout: TimeInterval,
+        onProgress: (@Sendable (Int64) -> Void)?
+    ) throws -> Data {
+        let (session, channel) = try openExecChannelLocked(command)
+        defer { libssh2_channel_free(channel) }
+
+        var output = Data()
+        output.reserveCapacity(64 * 1024)
+        var buffer = [CChar](repeating: 0, count: 32 * 1024)
+        let deadline = Date().addingTimeInterval(max(timeout, 5))
+        var total: Int64 = 0
+        var lastReported: Int64 = 0
+
+        while true {
+            if Date() >= deadline {
+                throw AppError.message("读取 SSH 数据超时")
+            }
+            let read = buffer.withUnsafeMutableBufferPointer { pointer in
+                libssh2_channel_read_ex(channel, 0, pointer.baseAddress, pointer.count)
+            }
+            if read > 0 {
+                buffer.withUnsafeBufferPointer { ptr in
+                    ptr.withMemoryRebound(to: UInt8.self) { bytes in
+                        if let base = bytes.baseAddress {
+                            output.append(base, count: read)
+                        }
+                    }
+                }
+                total += Int64(read)
+                if let onProgress, total - lastReported >= 32 * 1024 {
+                    lastReported = total
+                    onProgress(total)
+                }
+            } else if read == 0 {
+                break
+            } else if read == Int(LIBSSH2_ERROR_EAGAIN) {
+                if Date() >= deadline {
+                    throw AppError.message("读取 SSH 数据超时")
+                }
+                usleep(20_000)
+            } else {
+                throw AppError.message("读取 SSH 数据失败：\(Self.lastError(session))")
+            }
+        }
+        onProgress?(total)
+        return output
+    }
+
+    private func executeToFileLocked(
+        _ command: String,
+        destination: URL,
+        timeout: TimeInterval,
+        onProgress: (@Sendable (Int64) -> Void)?
+    ) throws -> Int64 {
+        let (session, channel) = try openExecChannelLocked(command)
+        defer { libssh2_channel_free(channel) }
+
+        let dir = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try? FileManager.default.removeItem(at: destination)
+        }
+        FileManager.default.createFile(atPath: destination.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: destination)
+        defer { try? handle.close() }
+
+        var buffer = [CChar](repeating: 0, count: 32 * 1024)
+        let deadline = Date().addingTimeInterval(max(timeout, 10))
+        var total: Int64 = 0
+        var lastReported: Int64 = 0
+
+        while true {
+            if Date() >= deadline {
+                throw AppError.message("下载超时")
+            }
+            let read = buffer.withUnsafeMutableBufferPointer { pointer in
+                libssh2_channel_read_ex(channel, 0, pointer.baseAddress, pointer.count)
+            }
+            if read > 0 {
+                let chunk = buffer.withUnsafeBufferPointer { ptr -> Data in
+                    ptr.withMemoryRebound(to: UInt8.self) { bytes in
+                        guard let base = bytes.baseAddress else { return Data() }
+                        return Data(bytes: base, count: read)
+                    }
+                }
+                try handle.write(contentsOf: chunk)
+                total += Int64(read)
+                if let onProgress, total - lastReported >= 64 * 1024 {
+                    lastReported = total
+                    onProgress(total)
+                }
+            } else if read == 0 {
+                break
+            } else if read == Int(LIBSSH2_ERROR_EAGAIN) {
+                if Date() >= deadline {
+                    throw AppError.message("下载超时")
+                }
+                usleep(20_000)
+            } else {
+                throw AppError.message("下载失败：\(Self.lastError(session))")
+            }
+        }
+        onProgress?(total)
+        return total
+    }
+
+    private func executeWithStdinLocked(
+        _ command: String,
+        input: Data,
+        timeout: TimeInterval,
+        onProgress: (@Sendable (Int64) -> Void)?
+    ) throws -> String {
+        let (session, channel) = try openExecChannelLocked(command)
+        defer { libssh2_channel_free(channel) }
+
+        let deadline = Date().addingTimeInterval(max(timeout, 10))
+        let totalCount = input.count
+        var offset = 0
+        var lastReported: Int64 = 0
+
+        try input.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: CChar.self).baseAddress else { return }
+            while offset < totalCount {
+                if Date() >= deadline {
+                    throw AppError.message("上传超时")
+                }
+                let chunkSize = min(32 * 1024, totalCount - offset)
+                let written = libssh2_channel_write_ex(channel, 0, base.advanced(by: offset), chunkSize)
+                if written > 0 {
+                    offset += written
+                    let sent = Int64(offset)
+                    if let onProgress, sent - lastReported >= 64 * 1024 {
+                        lastReported = sent
+                        onProgress(sent)
+                    }
+                } else if written == Int(LIBSSH2_ERROR_EAGAIN) {
+                    usleep(10_000)
+                } else {
+                    throw AppError.message("上传失败：\(Self.lastError(session))")
+                }
+            }
+        }
+        onProgress?(Int64(offset))
+
+        // 通知远端 stdin 结束
+        while true {
+            let eofRes = libssh2_channel_send_eof(channel)
+            if eofRes == 0 { break }
+            if eofRes == Int32(LIBSSH2_ERROR_EAGAIN) {
+                if Date() >= deadline { throw AppError.message("上传收尾超时") }
+                usleep(10_000)
+            } else {
+                break
+            }
+        }
+
+        // 读取远端命令返回输出
+        var output = Data()
+        var buffer = [CChar](repeating: 0, count: 8 * 1024)
+        while true {
+            if Date() >= deadline {
+                throw AppError.message("等待上传确认超时")
+            }
+            let read = buffer.withUnsafeMutableBufferPointer { pointer in
+                libssh2_channel_read_ex(channel, 0, pointer.baseAddress, pointer.count)
+            }
+            if read > 0 {
+                buffer.withUnsafeBufferPointer { ptr in
+                    ptr.withMemoryRebound(to: UInt8.self) { bytes in
+                        if let base = bytes.baseAddress {
+                            output.append(base, count: read)
+                        }
+                    }
+                }
+            } else if read == 0 {
+                break
+            } else if read == Int(LIBSSH2_ERROR_EAGAIN) {
+                usleep(20_000)
+            } else {
+                throw AppError.message("读取上传结果失败：\(Self.lastError(session))")
             }
         }
         return String(decoding: output, as: UTF8.self)

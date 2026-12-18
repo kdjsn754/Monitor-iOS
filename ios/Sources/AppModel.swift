@@ -32,6 +32,8 @@ final class AppModel {
     var autoReconnectPaused = false
     var activityTitle: String?
     var activitySubtitle: String?
+    /// 代理操作实时日志进度弹窗（启动 / 关闭 / 重启 / 切换配置与模式 / 更新与添加订阅）。
+    var proxyLogSession: ProxyLogSession?
     var busy = false
     /// 访问检查（只读延迟探测）独立于 `busy`，避免检测期间误锁配置列表等其他功能按钮。
     var accessChecking = false
@@ -1079,6 +1081,45 @@ final class AppModel {
 
     func execute(_ command: String, timeout: TimeInterval = 30) async throws -> String {
         try await ssh.execute(command, timeout: timeout)
+    }
+
+    func executeStreaming(
+        _ command: String,
+        timeout: TimeInterval = 90,
+        onLine: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
+        try await ssh.executeStreaming(command, timeout: timeout, onLine: onLine)
+    }
+
+    func executeData(
+        _ command: String,
+        timeout: TimeInterval = 60,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> Data {
+        try await ssh.executeData(command, timeout: timeout, onProgress: onProgress)
+    }
+
+    func executeToFile(
+        _ command: String,
+        destination: URL,
+        timeout: TimeInterval = 240,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> Int64 {
+        try await ssh.executeToFile(command, destination: destination, timeout: timeout, onProgress: onProgress)
+    }
+
+    func executeWithStdin(
+        _ command: String,
+        input: Data,
+        timeout: TimeInterval = 240,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> String {
+        try await ssh.executeWithStdin(command, input: input, timeout: timeout, onProgress: onProgress)
+    }
+
+    func dismissProxyLog() {
+        guard let session = proxyLogSession, !session.phase.isRunning else { return }
+        proxyLogSession = nil
     }
 
     // MARK: - Polling
@@ -4063,8 +4104,13 @@ private struct NetVap {
             status = "OpenClash 已启动"
             return
         }
-        await action("uci -q set openclash.config.enable='1'; uci -q commit openclash; /etc/init.d/openclash start >/dev/null 2>&1; echo done",
-                     title: "正在启动", subtitle: "正在启动 OpenClash…")
+        await runOpenClashActionWithLog(
+            body: "uci -q set openclash.config.enable='1'; uci -q commit openclash; /etc/init.d/openclash start",
+            title: "启动 OpenClash",
+            subtitle: currentConfigName.isEmpty ? "正在启动代理内核" : "配置：\(currentConfigName)",
+            startLine: "开始启动 OpenClash 服务…",
+            successSummary: "OpenClash 启动完成"
+        )
     }
 
     func stopOpenClash() async {
@@ -4073,24 +4119,50 @@ private struct NetVap {
             status = "OpenClash 已关闭"
             return
         }
-        await action("uci -q set openclash.config.enable='0'; uci -q commit openclash; /etc/init.d/openclash stop >/dev/null 2>&1; echo done",
-                     title: "正在关闭", subtitle: "正在停止 OpenClash…")
+        await runOpenClashActionWithLog(
+            body: "uci -q set openclash.config.enable='0'; uci -q commit openclash; /etc/init.d/openclash stop",
+            title: "关闭 OpenClash",
+            subtitle: "正在停止代理内核与规则",
+            startLine: "开始停止 OpenClash 服务…",
+            successSummary: "OpenClash 已安全关闭"
+        )
     }
 
     func restartOpenClash() async {
-        await action("uci -q set openclash.config.enable='1'; uci -q commit openclash; /etc/init.d/openclash restart >/dev/null 2>&1; echo done",
-                     title: "正在重启", subtitle: "正在重启 OpenClash…")
+        await runOpenClashActionWithLog(
+            body: "uci -q set openclash.config.enable='1'; uci -q commit openclash; /etc/init.d/openclash restart",
+            title: "重启 OpenClash",
+            subtitle: currentConfigName.isEmpty ? "正在重新加载内核与规则" : "配置：\(currentConfigName)",
+            startLine: "开始重启 OpenClash 服务…",
+            successSummary: "OpenClash 重启完成"
+        )
     }
 
     func switchMode(_ mode: String) async {
-        await action("uci -q set openclash.config.proxy_mode='\(mode)'; uci -q set 'openclash.@overwrite[0].proxy_mode'='\(mode)'; uci -q commit openclash; /etc/init.d/openclash restart >/dev/null 2>&1; echo done",
-                     title: "正在切换模式", subtitle: "正在应用新的代理模式…")
+        let label: String = switch mode {
+        case "rule": "规则模式"
+        case "global": "全局模式"
+        case "direct": "直连模式"
+        default: mode
+        }
+        await runOpenClashActionWithLog(
+            body: "uci -q set openclash.config.proxy_mode='\(mode)'; uci -q set 'openclash.@overwrite[0].proxy_mode'='\(mode)'; uci -q commit openclash; /etc/init.d/openclash restart",
+            title: "切换代理模式",
+            subtitle: "目标模式：\(label)",
+            startLine: "写入代理模式【\(label)】并重启 OpenClash…",
+            successSummary: "已切换至\(label)"
+        )
     }
 
     func switchConfig(_ name: String) async {
         guard !name.isEmpty, !name.contains("'") else { return }
-        await action("uci -q set openclash.config.config_path='/etc/openclash/config/\(name)'; uci -q set openclash.config.enable='1'; uci -q commit openclash; /etc/init.d/openclash restart >/dev/null 2>&1; echo done",
-                     title: "正在切换配置", subtitle: "正在应用新的配置文件…")
+        await runOpenClashActionWithLog(
+            body: "uci -q set openclash.config.config_path='/etc/openclash/config/\(name)'; uci -q set openclash.config.enable='1'; uci -q commit openclash; /etc/init.d/openclash restart",
+            title: "切换配置文件",
+            subtitle: name,
+            startLine: "切换配置文件为【\(name)】并重启 OpenClash…",
+            successSummary: "已切换配置【\(name)】"
+        )
     }
 
     // MARK: - 订阅
@@ -4566,9 +4638,23 @@ private struct NetVap {
     /// （OpenClash 就是用它告诉 LuCI 成功与否）、`/etc/openclash/config/<name>.yaml`
     /// 的新时间戳，以及这次新增的 `/tmp/openclash.log` 原文 —— 失败原因直接摊在红条里。
     /// 代价是这条命令会占着 SSH 通道几十秒（读超时按条放宽到 60 秒）。
-    func updateSubscriptions(_ targets: [ProxySubscription], restart: Bool = false) async {
+    func updateSubscriptions(
+        _ targets: [ProxySubscription],
+        restart: Bool = false,
+        initialLogs: [String] = []
+    ) async {
         guard !targets.isEmpty, subsBusy == nil, connected else { return }
         defer { subsBusy = nil }
+
+        let title = targets.count == 1 ? "更新订阅配置" : "批量更新订阅（\(targets.count) 项）"
+        let subtitle = targets.count == 1 ? targets[0].name : targets.map(\.name).joined(separator: "、")
+        let session = ProxyLogSession(title: title, subtitle: subtitle)
+        for line in initialLogs {
+            session.appendLocal(line, level: .info)
+        }
+        proxyLogSession = session
+        pushSecondarySuspend()
+        defer { popSecondarySuspend() }
 
         var finished = 0
         var replaced = 0
@@ -4576,48 +4662,236 @@ private struct NetVap {
 
         for (index, sub) in targets.enumerated() {
             subsBusy = sub.name
-            let step = targets.count > 1 ? "（\(index + 1)/\(targets.count)）" : ""
-            notice = Notice(kind: .info,
-                            title: "正在更新「\(sub.name)」\(step)",
-                            detail: "路由器正在下载并校验配置，通常 5~30 秒。")
+            if targets.count > 1 {
+                session.subtitle = "(\(index + 1)/\(targets.count)) \(sub.name)"
+                session.appendLocal("开始更新配置文件【\(sub.name)】（\(index + 1)/\(targets.count)）…", level: .info)
+            }
             do {
-                let output = try await execute(subscriptionDownloadCommand(sub.name), timeout: 60)
+                let cmd = streamedSubscriptionDownloadCommand(sub.name)
+                let output = try await executeStreaming(cmd, timeout: 75) { rawLine in
+                    if rawLine.hasPrefix("@@LOG@@") {
+                        let text = String(rawLine.dropFirst(7))
+                        Task { @MainActor in
+                            session.appendRaw(text)
+                        }
+                    }
+                }
                 let result = parseSubscriptionDownload(output)
                 if result.ok {
                     finished += 1
                     if !result.noChange { replaced += 1 }
                 } else {
                     problems.append("「\(sub.name)」\(result.reason)")
+                    session.appendLocal("配置文件【\(sub.name)】更新失败：\(result.reason)", level: .error)
                 }
             } catch {
-                problems.append("「\(sub.name)」\(describe(error))")
+                let msg = describe(error)
+                problems.append("「\(sub.name)」\(msg)")
+                session.appendLocal("配置文件【\(sub.name)】执行异常：\(msg)", level: .error)
             }
-            // 每跑完一条就刷一次列表：成功的那条立刻从「还没下载」变成「刚刚更新」。
             await loadSubscriptions(silent: true)
         }
 
         if problems.isEmpty {
-            // 逐条跑的时候成败可能掺着来：只要有一条真的换了文件就算「已替换」。
             var detail = replaced > 0 ? "配置文件已替换" : "配置没有变化，文件没被替换"
             if restart {
-                // 替换的正是当前在跑的那份，内核不重启就不会生效。
-                _ = try? await execute("/etc/init.d/openclash restart >/dev/null 2>&1; echo done", timeout: 60)
+                session.appendLocal("当前配置已更新，正在重启 OpenClash 使配置生效…", level: .tip)
+                let restartCmd = streamedOpenClashActionCommand(
+                    body: "/etc/init.d/openclash restart",
+                    maxSeconds: 60
+                )
+                _ = try? await executeStreaming(restartCmd, timeout: 70) { rawLine in
+                    if rawLine.hasPrefix("@@LOG@@") {
+                        let text = String(rawLine.dropFirst(7))
+                        Task { @MainActor in
+                            session.appendRaw(text)
+                        }
+                    }
+                }
                 detail += "；内核已重启"
             }
-            notice = Notice(kind: .ok,
-                            title: targets.count == 1 ? "「\(targets[0].name)」更新完成"
-                                                      : "\(finished) 个订阅更新完成",
-                            detail: detail)
+            let summary = targets.count == 1
+                ? "「\(targets[0].name)」更新完成（\(detail)）"
+                : "\(finished) 个订阅更新完成（\(detail)）"
+            session.appendLocal(summary, level: .info)
+            session.finishSuccess(summary)
         } else {
-            let title = targets.count == 1
-                ? "「\(targets[0].name)」更新失败"
-                : "\(problems.count) 个订阅没更新成功"
-            notice = Notice(kind: .fail, title: title, detail: problems.joined(separator: "\n"))
+            let reason = problems.joined(separator: "；")
+            session.finishFailure(reason)
+            notice = Notice(
+                kind: .fail,
+                title: targets.count == 1 ? "「\(targets[0].name)」更新失败" : "\(problems.count) 个订阅没更新成功",
+                detail: problems.joined(separator: "\n")
+            )
         }
+
         await refreshOpenClash()
         if restart || targets.contains(where: { "\($0.name).yaml" == currentConfigName }) {
             await loadSubscriptionUsages(force: true)
         }
+    }
+
+    /// 启动 / 关闭 / 重启 / 切换模式 / 切换配置统一走实时日志弹窗。
+    private func runOpenClashActionWithLog(
+        body: String,
+        title: String,
+        subtitle: String,
+        startLine: String,
+        successSummary: String
+    ) async {
+        guard connected, !busy else { return }
+        busy = true
+        pushSecondarySuspend()
+        defer {
+            busy = false
+            popSecondarySuspend()
+        }
+
+        let session = ProxyLogSession(title: title, subtitle: subtitle)
+        session.appendLocal(startLine, level: .info)
+        proxyLogSession = session
+
+        do {
+            let cmd = streamedOpenClashActionCommand(body: body, maxSeconds: 60)
+            let output = try await executeStreaming(cmd, timeout: 70) { rawLine in
+                if rawLine.hasPrefix("@@LOG@@") {
+                    let text = String(rawLine.dropFirst(7))
+                    Task { @MainActor in
+                        session.appendRaw(text)
+                    }
+                }
+            }
+            let rcLine = output
+                .split(separator: "\n")
+                .last(where: { $0.hasPrefix("@@DONE@@") })
+                .map { String($0.dropFirst(8)).trimmingCharacters(in: .whitespacesAndNewlines) }
+            let rc = Int(rcLine ?? "0") ?? 0
+
+            try? await Task.sleep(for: .milliseconds(800))
+            await refreshOpenClash()
+            status = "已连接"
+
+            if rc == 0 {
+                session.appendLocal(successSummary, level: .info)
+                session.finishSuccess(successSummary)
+            } else {
+                let err = "路由器返回退出码 \(rc)，请检查上方日志"
+                session.appendLocal(err, level: .error)
+                session.finishFailure(err)
+            }
+        } catch {
+            let msg = describe(error)
+            session.appendLocal("执行失败：\(msg)", level: .error)
+            session.finishFailure(msg)
+        }
+    }
+
+    /// 构造流式跟踪 `/tmp/openclash.log` 的通用动作脚本：
+    /// 后台运行命令，前台按 0.25s 间隔增量吐出 `@@LOG@@<行>`，子进程结束自动退出不挂死。
+    private func streamedOpenClashActionCommand(body: String, maxSeconds: Int = 60) -> String {
+        return """
+        LOGF=/tmp/openclash.log
+        base=$(wc -l < "$LOGF" 2>/dev/null); [ -n "$base" ] || base=0
+        cur=$base
+        RCF="/tmp/oc_act_$$.rc"
+        OUTF="/tmp/oc_act_$$.out"
+        rm -f "$RCF" "$OUTF"
+        ( \(body) >"$OUTF" 2>&1; echo $? > "$RCF" ) &
+        pid=$!
+        HAS_USLEEP=0; command -v usleep >/dev/null 2>&1 && HAS_USLEEP=1
+        ticks=0
+        max_ticks=\(maxSeconds * 4)
+        emit_new() {
+          [ -f "$LOGF" ] || return
+          now=$(wc -l < "$LOGF" 2>/dev/null); [ -n "$now" ] || now=0
+          if [ "$now" -lt "$cur" ]; then cur=0; fi
+          if [ "$now" -gt "$cur" ]; then
+            sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | while IFS= read -r ln; do
+              printf '@@LOG@@%s\\n' "$ln"
+            done
+            cur=$now
+          fi
+        }
+        while kill -0 "$pid" 2>/dev/null; do
+          emit_new
+          if [ "$HAS_USLEEP" -eq 1 ]; then usleep 250000; ticks=$((ticks+1)); else sleep 1; ticks=$((ticks+4)); fi
+          [ "$ticks" -ge "$max_ticks" ] && break
+        done
+        wait "$pid" 2>/dev/null
+        emit_new
+        if [ "$cur" -eq "$base" ] && [ -s "$OUTF" ]; then
+          tail -n 12 "$OUTF" 2>/dev/null | while IFS= read -r ln; do
+            printf '@@LOG@@%s\\n' "$ln"
+          done
+        fi
+        rc=$(cat "$RCF" 2>/dev/null); [ -n "$rc" ] || rc=0
+        rm -f "$RCF" "$OUTF"
+        printf '@@DONE@@%s\\n' "$rc"
+        true
+        """
+    }
+
+    /// 构造流式订阅更新脚本：边运行 `openclash.sh` 边实时吐出 `/tmp/openclash.log`，
+    /// 末尾照旧输出 `@@RC` / `@@FILE` / `@@OCLOG` / `@@SUBLOG` 供 `parseSubscriptionDownload` 复用。
+    private func streamedSubscriptionDownloadCommand(_ name: String) -> String {
+        let cfg = shQuote("/etc/openclash/config/\(name).yaml")
+        return lowPriority("""
+        LOGF=/tmp/openclash.log
+        base=$(wc -l < "$LOGF" 2>/dev/null); [ -n "$base" ] || base=0
+        cur=$base
+        B=/bin/bash
+        [ -x "$B" ] || B=$(command -v bash 2>/dev/null)
+        [ -n "$B" ] || B=/bin/sh
+        if [ ! -f /usr/share/openclash/openclash.sh ]; then
+          printf '@@LOG@@路由器上没有 /usr/share/openclash/openclash.sh（插件没装全？）\\n'
+          echo @@RC
+          echo 127
+          echo @@FILE
+          echo @@OCLOG
+          echo "路由器上没有 /usr/share/openclash/openclash.sh（插件没装全？）"
+          echo @@SUBLOG
+        else
+          RCF="/tmp/oc_sub_$$.rc"
+          rm -f "$RCF" /tmp/oc_sub.log
+          ( "$B" /usr/share/openclash/openclash.sh \(shQuote(name)) norestart >/tmp/oc_sub.log 2>&1; echo $? > "$RCF" ) &
+          pid=$!
+          HAS_USLEEP=0; command -v usleep >/dev/null 2>&1 && HAS_USLEEP=1
+          ticks=0
+          emit_new() {
+            [ -f "$LOGF" ] || return
+            now=$(wc -l < "$LOGF" 2>/dev/null); [ -n "$now" ] || now=0
+            if [ "$now" -lt "$cur" ]; then cur=0; fi
+            if [ "$now" -gt "$cur" ]; then
+              sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | while IFS= read -r ln; do
+                printf '@@LOG@@%s\\n' "$ln"
+              done
+              cur=$now
+            fi
+          }
+          while kill -0 "$pid" 2>/dev/null; do
+            emit_new
+            if [ "$HAS_USLEEP" -eq 1 ]; then usleep 250000; ticks=$((ticks+1)); else sleep 1; ticks=$((ticks+4)); fi
+            [ "$ticks" -ge 240 ] && break
+          done
+          wait "$pid" 2>/dev/null
+          emit_new
+          sub_rc=$(cat "$RCF" 2>/dev/null); [ -n "$sub_rc" ] || sub_rc=0
+          rm -f "$RCF"
+          echo @@RC
+          echo "$sub_rc"
+          echo @@FILE
+          if [ -f \(cfg) ]; then
+            t=$(stat -c %Y \(cfg) 2>/dev/null)
+            [ -n "$t" ] || t=$(date -r \(cfg) +%s 2>/dev/null)
+            echo "$t"
+          fi
+          echo @@OCLOG
+          tail -n +$((base+1)) "$LOGF" 2>/dev/null | tail -n 12
+          echo @@SUBLOG
+          tail -n 8 /tmp/oc_sub.log 2>/dev/null
+        fi
+        true
+        """)
     }
 
     private func action(_ command: String, title: String, subtitle: String) async {

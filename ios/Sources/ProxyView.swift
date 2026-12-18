@@ -1775,6 +1775,7 @@ private struct SubscriptionEditView: View {
     private func saveAndUpdate(keepOpen: Bool) async {
         guard canSave, !saving else { return }
         saving = true
+        let isEditing = subscription != nil
         let saved = await model.saveSubscription(
             id: subscription?.id, name: trimmedName, address: trimmedAddress,
             ua: ua, enabled: enabled,
@@ -1785,18 +1786,17 @@ private struct SubscriptionEditView: View {
 
         // 替换的正是当前在跑的那份：不重启内核等于白更新。
         let isActive = "\(saved.name).yaml" == model.currentConfigName
-        await model.updateSubscriptions([saved], restart: isActive)
-        // 注意：走到这里订阅已经写进路由器了，红字说的是「下载」这一步没成。
-        // 以前保留原样，用户看到「更新失败」就以为整条没加上，于是反复重填。
-        if model.notice?.kind == .fail, let current = model.notice {
-            model.notice = Notice(
-                kind: .fail,
-                title: "已保存「\(saved.name)」，但下载失败",
-                detail: current.detail + " —— 回列表点「全部更新」可以重试，条目不会丢。"
-            )
-            return
+        let verb = isEditing ? "更新" : "添加"
+        let initLogs = ["已\(verb)订阅配置【\(saved.name)】到路由器，开始下载并校验配置文件…"]
+        if !keepOpen {
+            dismiss()
+            Task {
+                try? await Task.sleep(for: .milliseconds(220))
+                await model.updateSubscriptions([saved], restart: isActive, initialLogs: initLogs)
+            }
+        } else {
+            await model.updateSubscriptions([saved], restart: isActive, initialLogs: initLogs)
         }
-        if !keepOpen { dismiss() }
     }
 }
 

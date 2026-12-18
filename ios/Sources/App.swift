@@ -58,7 +58,8 @@ struct RootView: View {
             // 0.35s 重连宽限期内尚未显示浮层，不应锁死页面点击。
             .allowsHitTesting(popupPhase == nil
                               && !(model.reconnecting && recoveringVisible)
-                              && model.activityTitle == nil)
+                              && model.activityTitle == nil
+                              && model.proxyLogSession == nil)
             if let phase = popupPhase {
                 ConnectionPopupView(
                     phase: phase,
@@ -74,13 +75,21 @@ struct RootView: View {
             // v3.3.8：重连浮层晚 0.35 秒才亮。回前台复用会话 / 快速重连常常在
             // 200 ms 内就结束了，旧写法会先糊一层全屏遮罩再撤掉——一次白闪，
             // 看着比实际耗时更「卡」。真慢了（超出 0.35 秒）照样亮，不会没有反馈。
-            if (model.reconnecting && recoveringVisible) || model.activityTitle != nil {
+            if model.proxyLogSession == nil,
+               ((model.reconnecting && recoveringVisible) || model.activityTitle != nil) {
                 ActivityGlassOverlay(
                     title: model.reconnecting ? "正在恢复连接" : (model.activityTitle ?? "正在处理"),
                     subtitle: model.reconnecting ? "正在重新建立 SSH 会话…" : (model.activitySubtitle ?? "")
                 )
                 .transition(.opacity)
                 .zIndex(2)
+            }
+            if let logSession = model.proxyLogSession {
+                ProxyLogOverlayView(session: logSession) {
+                    model.dismissProxyLog()
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                .zIndex(4)
             }
         }
         .overlay(alignment: .top) {
