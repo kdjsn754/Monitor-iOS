@@ -4842,7 +4842,7 @@ private struct NetVap {
           if [ "$now" -gt "$cur" ]; then
             sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | while IFS= read -r ln; do
               case "$ln" in
-                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]:[0-9][0-9]*)
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]?[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*)
                   case "$ln" in *"[Watchdog]"*) continue ;; esac
                   printf '@@LOG@@%s\\n' "$ln"
                   ;;
@@ -4924,7 +4924,7 @@ private struct NetVap {
             if [ "$now" -gt "$cur" ]; then
               sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | while IFS= read -r ln; do
                 case "$ln" in
-                  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]:[0-9][0-9]*)
+                  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]?[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*)
                     case "$ln" in *"[Watchdog]"*) continue ;; esac
                     printf '@@LOG@@%s\\n' "$ln"
                     ;;
