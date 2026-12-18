@@ -455,7 +455,7 @@ struct USBFileView: View {
 
     // 传输进度与原生 QuickLook 预览状态
     @State private var transfer: USBTransferState?
-    @State private var previewURL: URL?
+    @State private var previewPayload: USBPreviewPayload?
 
     // 弹窗与上传
     @State private var pendingDeleteItems: [USBFileItem] = []
@@ -568,8 +568,12 @@ struct USBFileView: View {
             guard !Task.isCancelled else { return }
             await loadDirectory()
         }
-        // 原生 QuickLook 预览（图片 / 视频 / 文档统一走系统原生查看器，支持手势下滑退出）
-        .quickLookPreview($previewURL)
+        // 交互式 .sheet 承载原生 QLPreviewController（支持图片/视频原生查看播放 + 丝滑手势下滑退出）
+        .sheet(item: $previewPayload) { payload in
+            USBNativeQuickLookSheet(url: payload.url, title: payload.title)
+                .ignoresSafeArea()
+                .presentationDragIndicator(.visible)
+        }
         // 相册选图/视频上传
         .photosPicker(
             isPresented: $showPhotoPicker,
@@ -1636,7 +1640,7 @@ struct USBFileView: View {
             default: "准备预览"
             }
             let url = try await downloadAndDecryptToTemp(item, title: title)
-            previewURL = url
+            previewPayload = USBPreviewPayload(url: url, title: item.name)
         } catch is CancellationError {
             return
         } catch {
@@ -1907,6 +1911,50 @@ struct USBFileView: View {
 
     static func shQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+// MARK: - 交互式 Sheet 原生 QuickLook 查看器（支持手势下滑退出）
+
+private struct USBPreviewPayload: Identifiable {
+    let id = UUID()
+    let url: URL
+    let title: String
+}
+
+private final class USBQLPreviewItem: NSObject, QLPreviewItem {
+    let previewItemURL: URL?
+    let previewItemTitle: String?
+
+    init(url: URL, title: String) {
+        self.previewItemURL = url
+        self.previewItemTitle = title
+    }
+}
+
+private struct USBNativeQuickLookSheet: UIViewControllerRepresentable {
+    let url: URL
+    let title: String
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let vc = QLPreviewController()
+        vc.dataSource = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(item: USBQLPreviewItem(url: url, title: title))
+    }
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let item: USBQLPreviewItem
+        init(item: USBQLPreviewItem) { self.item = item }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+            item
+        }
     }
 }
 
