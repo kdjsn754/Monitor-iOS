@@ -4531,7 +4531,8 @@ private struct NetVap {
     /// 现在直接把结果递回去，不给「点了没反应」留口子。
     func saveSubscription(id: String?, name: String, address: String,
                           ua: String, enabled: Bool,
-                          keywords: [String], excludeKeywords: [String]) async -> ProxySubscription? {
+                          keywords: [String], excludeKeywords: [String],
+                          defaultExcludeKeywords: [String] = []) async -> ProxySubscription? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !body.isEmpty else {
@@ -4544,7 +4545,8 @@ private struct NetVap {
                 id: id, name: trimmed, address: body,
                 ua: agent.isEmpty ? "clash-verge/v2.4.5" : agent,
                 enabled: enabled,
-                keywords: keywords, excludeKeywords: excludeKeywords
+                keywords: keywords, excludeKeywords: excludeKeywords,
+                defaultExcludeKeywords: defaultExcludeKeywords
             ))
             guard output.contains("saved") else {
                 presentError("写入订阅失败，请确认路由器上装了 OpenClash")
@@ -4839,8 +4841,13 @@ private struct NetVap {
           if [ "$now" -lt "$cur" ]; then cur=0; fi
           if [ "$now" -gt "$cur" ]; then
             sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | while IFS= read -r ln; do
-              case "$ln" in *"[Watchdog]"*) continue ;; esac
-              printf '@@LOG@@%s\\n' "$ln"
+              case "$ln" in
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]:[0-9][0-9]*)
+                  case "$ln" in *"[Watchdog]"*) continue ;; esac
+                  printf '@@LOG@@%s\\n' "$ln"
+                  ;;
+                *) continue ;;
+              esac
             done
             if sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | grep -Eq 'OpenClash Start Successful|Start Failed|启动成功|启动失败'; then
               seen_finish=1
@@ -4916,8 +4923,13 @@ private struct NetVap {
             if [ "$now" -lt "$cur" ]; then cur=0; fi
             if [ "$now" -gt "$cur" ]; then
               sed -n "$((cur+1)),$((now))p" "$LOGF" 2>/dev/null | while IFS= read -r ln; do
-                case "$ln" in *"[Watchdog]"*) continue ;; esac
-                printf '@@LOG@@%s\\n' "$ln"
+                case "$ln" in
+                  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]:[0-9][0-9]*)
+                    case "$ln" in *"[Watchdog]"*) continue ;; esac
+                    printf '@@LOG@@%s\\n' "$ln"
+                    ;;
+                  *) continue ;;
+                esac
               done
               cur=$now
             fi
@@ -6454,18 +6466,21 @@ private struct NetVap {
         var address: [String] = []
         var keywords: [String] = []
         var excludes: [String] = []
+        var defaultExcludes: [String] = []
 
         func commit() {
             guard var sub = current else { return }
             sub.address = address.joined(separator: "\n")
             sub.keywords = keywords
             sub.excludeKeywords = excludes
+            sub.defaultExcludeKeywords = defaultExcludes
             if sub.ua.isEmpty { sub.ua = "clash-verge/v2.4.5" }
             if !sub.name.isEmpty { result.append(sub) }
             current = nil
             address = []
             keywords = []
             excludes = []
+            defaultExcludes = []
         }
 
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -6492,6 +6507,20 @@ private struct NetVap {
                 if !value.isEmpty { keywords.append(value) }
             case "X":
                 if !value.isEmpty { excludes.append(value) }
+            case "D":
+                for tok in value.split(whereSeparator: \.isWhitespace) {
+                    let s = String(tok)
+                    let normalized: String = switch s.lowercased() {
+                    case "expire", "到期": "到期"
+                    case "traffic", "流量": "流量"
+                    case "plan", "套餐": "套餐"
+                    case "official", "官网": "官网"
+                    default: s
+                    }
+                    if !normalized.isEmpty && !defaultExcludes.contains(normalized) {
+                        defaultExcludes.append(normalized)
+                    }
+                }
             case "T":
                 current?.updatedAt = Double(value).map { Date(timeIntervalSince1970: $0) }
             default:
@@ -7415,6 +7444,7 @@ private extension AppModel {
           # 节点筛选：keyword / ex_keyword 都是 UCI 列表，uci get 一次吐一行。
           uci -q get "openclash.$s.keyword" 2>/dev/null | while IFS= read -r line; do [ -n "$line" ] && echo "K|$line"; done
           uci -q get "openclash.$s.ex_keyword" 2>/dev/null | while IFS= read -r line; do [ -n "$line" ] && echo "X|$line"; done
+          uci -q get "openclash.$s.de_ex_keyword" 2>/dev/null | while IFS= read -r line; do [ -n "$line" ] && echo "D|$line"; done
           n=$(uci -q get "openclash.$s.name" 2>/dev/null)
           if [ -n "$n" ]; then
             for ext in yaml yml; do
@@ -7443,7 +7473,8 @@ private extension AppModel {
     /// 改一次多一条，越改越脏。
     func subscriptionSaveCommand(id: String?, name: String, address: String,
                                  ua: String, enabled: Bool,
-                                 keywords: [String], excludeKeywords: [String]) -> String {
+                                 keywords: [String], excludeKeywords: [String],
+                                 defaultExcludeKeywords: [String] = []) -> String {
         var lines: [String] = []
         if let id, !id.isEmpty {
             lines.append("S=\(shQuote(id))")
@@ -7470,9 +7501,14 @@ private extension AppModel {
         for k in excludeKeywords {
             lines.append("uci -q add_list \"openclash.$S.ex_keyword\"=\(shQuote(k))")
         }
-        // 两个列表都空的时候**不碰** keyword_option：网页后台可能特意关掉了筛选，
+        lines.append("uci -q delete \"openclash.$S.de_ex_keyword\" 2>/dev/null; true")
+        if !defaultExcludeKeywords.isEmpty {
+            let joined = defaultExcludeKeywords.joined(separator: " ")
+            lines.append("uci -q set \"openclash.$S.de_ex_keyword\"=\(shQuote(joined))")
+        }
+        // 三个筛选列表都空的时候**不碰** keyword_option：网页后台可能特意关掉了筛选，
         // 这里硬写 1 会让它在用户没察觉的情况下开始过滤节点。
-        if !keywords.isEmpty || !excludeKeywords.isEmpty {
+        if !keywords.isEmpty || !excludeKeywords.isEmpty || !defaultExcludeKeywords.isEmpty {
             lines.append("uci -q set \"openclash.$S.keyword_option\"='1'")
         }
 

@@ -1566,12 +1566,15 @@ private struct SubscriptionEditView: View {
 
     let subscription: ProxySubscription?
 
+    private static let defaultExcludeOptions = ["到期", "流量", "套餐", "官网"]
+
     @State private var name: String
     @State private var address: String
     @State private var ua: String
     @State private var enabled: Bool
     @State private var keywords: String
     @State private var excludeKeywords: String
+    @State private var defaultExcludeKeywords: Set<String>
     @State private var saving = false
 
     init(subscription: ProxySubscription?) {
@@ -1582,6 +1585,12 @@ private struct SubscriptionEditView: View {
         _enabled = State(initialValue: subscription?.enabled ?? true)
         _keywords = State(initialValue: (subscription?.keywords ?? []).joined(separator: "\n"))
         _excludeKeywords = State(initialValue: (subscription?.excludeKeywords ?? []).joined(separator: "\n"))
+        // 新建订阅默认全选 4 项常见无效节点词；编辑已有订阅按路由器当前配置精确回显
+        if let subscription {
+            _defaultExcludeKeywords = State(initialValue: Set(subscription.defaultExcludeKeywords))
+        } else {
+            _defaultExcludeKeywords = State(initialValue: Set(Self.defaultExcludeOptions))
+        }
     }
 
     var body: some View {
@@ -1652,6 +1661,52 @@ private struct SubscriptionEditView: View {
                 } label: {
                     summary("排除关键词", excludeKeywords)
                 }
+                .adaptiveRowBackground()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("排除无效节点")
+                            .font(.system(size: 15))
+                        Spacer()
+                        Text(defaultExcludeKeywords.isEmpty ? "未选" : "已选 \(defaultExcludeKeywords.count) 项")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(Self.defaultExcludeOptions, id: \.self) { option in
+                            let selected = defaultExcludeKeywords.contains(option)
+                            Button {
+                                if selected {
+                                    defaultExcludeKeywords.remove(option)
+                                } else {
+                                    defaultExcludeKeywords.insert(option)
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: selected ? "checkmark.square.fill" : "square")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(selected ? .blue : .secondary)
+                                    Text(option)
+                                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                        .foregroundStyle(selected ? .blue : .primary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(selected ? Color.blue.opacity(0.14) : Color.primary.opacity(0.06))
+                                )
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(selected ? Color.blue.opacity(0.38) : Color.clear, lineWidth: 0.8)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.vertical, 3)
                 .adaptiveRowBackground()
             } header: {
                 Text("节点筛选")
@@ -1776,10 +1831,12 @@ private struct SubscriptionEditView: View {
         guard canSave, !saving else { return }
         saving = true
         let isEditing = subscription != nil
+        let orderedDefaultExcludes = Self.defaultExcludeOptions.filter { defaultExcludeKeywords.contains($0) }
         let saved = await model.saveSubscription(
             id: subscription?.id, name: trimmedName, address: trimmedAddress,
             ua: ua, enabled: enabled,
-            keywords: keywordLines(keywords), excludeKeywords: keywordLines(excludeKeywords)
+            keywords: keywordLines(keywords), excludeKeywords: keywordLines(excludeKeywords),
+            defaultExcludeKeywords: orderedDefaultExcludes
         )
         saving = false
         guard let saved else { return }

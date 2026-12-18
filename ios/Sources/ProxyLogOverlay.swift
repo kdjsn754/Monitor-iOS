@@ -222,6 +222,10 @@ struct ProxyLogLine: Identifiable, Hashable {
     static func parse(_ rawLine: String) -> ProxyLogLine? {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "##OC-REPLAY-RESET##" else { return nil }
+        // 过滤 Mihomo/Clash 内核 logrus 行（time="..." / level=...）及后台 Watchdog 杂讯，只留插件日志
+        if trimmed.hasPrefix("time=") || trimmed.hasPrefix("level=") || trimmed.contains("[Watchdog]") {
+            return nil
+        }
 
         let translated = OpenClashI18nCatalog.shared.translateLogLine(trimmed)
         var rest = translated

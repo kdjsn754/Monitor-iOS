@@ -1219,12 +1219,14 @@ struct ProxySubscription: Identifiable, Hashable {
     var keywords: [String] = []
     /// 排除关键词（UCI `ex_keyword`），命中就丢掉，写法同上。
     var excludeKeywords: [String] = []
+    /// 排除无效节点快捷项（UCI `de_ex_keyword`：到期 / 流量 / 套餐 / 官网）。
+    var defaultExcludeKeywords: [String] = []
     /// 机场报回来的流量和到期（v2.4.19）。列表先渲染基础信息，这一项是后补的，
     /// 所以是可选的：读不到就整块不出现，不留一个「0 B / 0 B」的假条。
     var usage: SubscriptionUsage?
 
     /// 有没有配过筛选。空 = 不筛，全部节点都留下。
-    var hasFilters: Bool { !keywords.isEmpty || !excludeKeywords.isEmpty }
+    var hasFilters: Bool { !keywords.isEmpty || !excludeKeywords.isEmpty || !defaultExcludeKeywords.isEmpty }
 
     var lines: [String] {
         address.split(whereSeparator: \.isNewline)
