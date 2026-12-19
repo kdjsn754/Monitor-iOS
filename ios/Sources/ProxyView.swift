@@ -808,8 +808,6 @@ private struct ProxyConfigCenterView: View {
     @State private var pendingDeleteConfig: String?
     @State private var pendingDeleteSub: ProxySubscription?
     @State private var pendingUpdate: UpdateRequest?
-    @State private var usageBusyID: String?
-    @State private var usageErrorMap: [String: String] = [:]
 
     struct UpdateRequest: Identifiable {
         let id = UUID()
@@ -1134,8 +1132,11 @@ private struct ProxyConfigCenterView: View {
                 .padding(.vertical, 6)
             }
         } else {
-            ForEach(model.subscriptions) { sub in
-                subscriptionCard(sub)
+            // v4.1.4：卡片间距也随透明度收紧，透明壁纸下两张订阅卡不再显得隔得远。
+            VStack(spacing: UI.adaptiveHorizontal(UI.cardSpacing)) {
+                ForEach(model.subscriptions) { sub in
+                    subscriptionCard(sub)
+                }
             }
         }
     }
@@ -1191,7 +1192,6 @@ private struct ProxyConfigCenterView: View {
         let isActive = "\(sub.name).yaml" == liveApplied
         let anyBusy = model.subsBusy != nil
         let downloadingThis = model.subsBusy == sub.name
-        let usage = model.displayUsage(for: sub)
         let dark = colorScheme == .dark
 
         return VStack(alignment: .leading, spacing: 11) {
@@ -1201,11 +1201,10 @@ private struct ProxyConfigCenterView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(sub.detail)
+                    Text(sub.updatedAt.map(ProxySubscription.relative) ?? "还没下载")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
                 }
 
                 Spacer(minLength: 6)
@@ -1217,55 +1216,6 @@ private struct ProxyConfigCenterView: View {
                 } else {
                     subStatusCapsule("自动更新", color: .blue)
                 }
-            }
-
-            if sub.hasFilters {
-                HStack(spacing: 5) {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
-                        .font(.system(size: 11))
-                    Text(filterSummary(sub))
-                        .font(.system(size: 11))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.secondary)
-            }
-
-            if let usage {
-                VStack(alignment: .leading, spacing: 5) {
-                    UsageBar(usage: usage)
-                    HStack(spacing: 6) {
-                        Text(usage.amountText + (usage.percentText.map { "（\($0)）" } ?? ""))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                        Spacer(minLength: 4)
-                        if let expire = usage.expireText {
-                            Text(expire)
-                                .font(.system(size: 11))
-                                .foregroundStyle(usage.expireColor)
-                                .lineLimit(1)
-                                .layoutPriority(1)
-                        }
-                    }
-                    if let remaining = usage.remainingText {
-                        Text(remaining)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } else if usageBusyID == sub.id || (model.subUsageLoading && isActive) {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
-                    Text("正在读取订阅流量…")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-            } else if let err = usageErrorMap[sub.id] {
-                Text(err)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-                    .lineLimit(1)
             }
 
             CardRule()
@@ -1321,12 +1271,6 @@ private struct ProxyConfigCenterView: View {
                               systemImage: sub.enabled ? "pause.circle" : "play.circle")
                     }
 
-                    Button {
-                        Task { await refreshSingleUsage(sub) }
-                    } label: {
-                        Label("刷新此条流量", systemImage: "chart.bar")
-                    }
-
                     Divider()
 
                     Button(role: .destructive) {
@@ -1349,7 +1293,9 @@ private struct ProxyConfigCenterView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
+        // v4.1.4：透明壁纸下卡片底板隐身，上下 padding 会变成纯空白，两张订阅卡之间显得很松。
+        // 这里让上下留白跟着 cardInsetScale 一起收紧（复用水平自适应缩放，透明度越高越紧）。
+        .cardSurface(top: UI.adaptiveHorizontal(14), bottom: UI.adaptiveHorizontal(12))
     }
 
     private func subStatusCapsule(_ text: String, color: Color) -> some View {
@@ -1361,13 +1307,6 @@ private struct ProxyConfigCenterView: View {
             .background(color.opacity(0.12), in: Capsule())
     }
 
-    private func filterSummary(_ sub: ProxySubscription) -> String {
-        var parts: [String] = []
-        if !sub.keywords.isEmpty { parts.append("保留 \(sub.keywords.count) 条") }
-        if !sub.excludeKeywords.isEmpty { parts.append("排除 \(sub.excludeKeywords.count) 条") }
-        return "节点筛选：" + parts.joined(separator: " · ")
-    }
-
     // MARK: - 动作与确认浮层
 
     private func triggerUpdate(_ targets: [ProxySubscription]) {
@@ -1376,16 +1315,6 @@ private struct ProxyConfigCenterView: View {
             pendingUpdate = UpdateRequest(targets: targets)
         } else {
             Task { await model.updateSubscriptions(targets) }
-        }
-    }
-
-    private func refreshSingleUsage(_ sub: ProxySubscription) async {
-        usageBusyID = sub.id
-        usageErrorMap[sub.id] = nil
-        let err = await model.loadUsage(for: sub)
-        usageBusyID = nil
-        if let err {
-            usageErrorMap[sub.id] = err
         }
     }
 
