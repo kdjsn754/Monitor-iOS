@@ -84,6 +84,10 @@ struct ClashPanelView: View {
                     }
                 }
 
+                if activeTab == .proxies, let session = delayTestSession {
+                    delayTestInlineBar(session)
+                }
+
                 switch activeTab {
                 case .proxies:
                     proxiesContent
@@ -160,9 +164,7 @@ struct ClashPanelView: View {
             model.popSecondarySuspend()
         }
         .overlay {
-            if let session = delayTestSession {
-                delayTestOverlay(session)
-            } else if confirmCloseAll {
+            if confirmCloseAll {
                 SheetOverlay(onDismiss: { confirmCloseAll = false }) {
                     SheetOverlayCard {
                         VStack(alignment: .leading, spacing: 4) {
@@ -1280,95 +1282,44 @@ struct ClashPanelView: View {
         delayTestSession = nil
     }
 
-    // MARK: - 极简自动收起测速进度 HUD
+    // MARK: - 无打扰内联测速状态条（不弹窗、不拦截滚动与点选）
 
-    private func delayTestOverlay(_ session: DelayTestSession) -> some View {
+    private func delayTestInlineBar(_ session: DelayTestSession) -> some View {
         let total = max(session.totalCount, 1)
         let completed = min(session.completedCount, total)
-        let border = LinearGradient(
-            colors: [
-                Color.white.opacity(colorScheme == .dark ? 0.26 : 0.76),
-                Color.white.opacity(colorScheme == .dark ? 0.08 : 0.22)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
 
-        return ZStack {
-            Color.black.opacity(colorScheme == .dark ? 0.24 : 0.08)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if session.finished {
-                        delayTestSession = nil
-                    }
-                }
-
-            VStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    ZStack {
-                        Circle()
-                            .fill((session.finished ? Color.green : Color.blue).opacity(0.16))
-                        if session.finished {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(Color.green)
-                        } else {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(.blue)
-                        }
-                    }
-                    .frame(width: 32, height: 32)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(session.finished ? "测速完成" : "正在测速 · \(session.groupName)")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(Color.primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(session.finished
-                             ? "可用 \(session.successCount) · 超时 \(session.timeoutCount)"
-                             : "已完成 \(completed) / \(session.totalCount) 个节点")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color.secondary)
-                            .monospacedDigit()
-                    }
-
-                    Spacer(minLength: 0)
-                }
-
-                ProgressView(value: Double(completed), total: Double(total))
-                    .progressViewStyle(.linear)
-                    .tint(session.finished ? Color.green : Color.blue)
-
-                if !session.finished {
-                    Button {
-                        cancelDelayTest()
-                    } label: {
-                        Text("取消")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(Color.secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+        return HStack(spacing: 8) {
+            if session.finished {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.green)
+            } else {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.blue)
             }
-            .frame(width: 242)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 16)
-            .background {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(.ultraThinMaterial)
+
+            Text(session.finished
+                 ? "\(session.groupName) 测速完成 · 可用 \(session.successCount)"
+                 : "测速 \(session.groupName) \(completed)/\(total)")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 4)
+
+            if !session.finished {
+                Button("取消") {
+                    cancelDelayTest()
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(border, lineWidth: 0.9)
-            }
-            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.14), radius: 24, y: 10)
         }
+        .cardSurface(horizontal: 12, top: 8, bottom: 8)
     }
 
     private func testSingleNodeDelay(_ nodeName: String) async {

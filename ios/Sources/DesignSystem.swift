@@ -52,8 +52,8 @@ enum UI {
     static let cardRadius: CGFloat = 20
     static let rowPadding: CGFloat = 10
 
-    /// 按当前壁纸透明度自适应卡片水平内边距：不透明时返回原值，全透明时收敛至 ~2pt，
-    /// 使内容边缘与页面大标题（~16pt）对齐、不再往中间挤压。
+    /// 按当前壁纸透明度自适应卡片水平内边距：不透明时返回原值，全透明时收敛至 50%（约 8pt），
+    /// 加上 pagePadding 14pt 后左右保留 ~22pt 舒适留白，既不显窄也不过宽贴边。
     static func adaptiveHorizontal(_ base: CGFloat) -> CGFloat {
         (base * BackgroundImageStore.shared.cardInsetScale).rounded()
     }

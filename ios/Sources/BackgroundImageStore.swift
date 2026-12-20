@@ -22,8 +22,8 @@ final class BackgroundImageStore {
     /// 缓存好的卡片/行底填充不透明度与边框不透明度，消除全仓 `@AppStorage` 扇出订阅。
     var surfaceFillAlpha: Double = 1
     var surfaceOutlineAlpha: Double = 1
-    /// 卡片水平内边距缩放系数：不透明时保持 1.0，高透明/全透明（底板隐身）时平滑收缩至 0.14，
-    /// 消除「页边距 + 卡内边距」双重缩进导致的模块过窄问题。
+    /// 卡片水平内边距缩放系数：不透明时保持 1.0，高透明/全透明（底板隐身）时平滑收缩至 0.50，
+    /// 既消除双重缩进导致的模块偏窄，又保留约 22pt 屏幕留白避免内容过宽贴边。
     var cardInsetScale: CGFloat = 1
     /// 大卡片外框淡出系数：全透明时卡片边框隐身，避免贴字画框（按钮轮廓仍由 surfaceOutlineAlpha 保持）。
     var cardBorderFade: Double = 1
@@ -48,6 +48,9 @@ final class BackgroundImageStore {
 
     /// 是否根据当前壁纸明暗自动切换浅色/深色主题（默认开启）。
     var autoTheme: Bool = true
+
+    /// 多壁纸模式下是否每次打开随机切换；`false` 表示固定使用当前壁纸。
+    var randomOnLaunch: Bool = true
 
     /// 是否已添加多张壁纸（≥ 2 张时开启每次打开随机切换）。
     var hasMultipleWallpapers: Bool { wallpaperIDs.count > 1 }
@@ -88,6 +91,7 @@ final class BackgroundImageStore {
     private static let bagKey = "customWallpaperShuffleBag"
     private static let recentKey = "customWallpaperRecentIDs"
     private static let autoThemeKey = "customWallpaperAutoTheme"
+    private static let randomOnLaunchKey = "customWallpaperRandomOnLaunch"
     private static let themeMapKey = "customWallpaperThemeMap"
     private static let appThemeModeKey = "themeMode"
 
@@ -113,6 +117,11 @@ final class BackgroundImageStore {
         } else {
             autoTheme = true
         }
+        if defaults.object(forKey: Self.randomOnLaunchKey) != nil {
+            randomOnLaunch = defaults.bool(forKey: Self.randomOnLaunchKey)
+        } else {
+            randomOnLaunch = true
+        }
         if let savedMap = defaults.dictionary(forKey: Self.themeMapKey) as? [String: String] {
             themeModes = savedMap
         }
@@ -120,13 +129,13 @@ final class BackgroundImageStore {
         migrateLegacyIfNeeded()
         loadIndexFromDefaults()
 
-        // 冷启动时若已开启背景且有多张壁纸，直接按洗牌袋抽下一张作为首帧壁纸（无先闪旧图）。
+        // 冷启动时若已开启背景：随机模式且有多张壁纸则按洗牌袋抽下一张，固定模式则保持上次那张。
         if isOn, !wallpaperIDs.isEmpty {
             let targetID: String
-            if wallpaperIDs.count > 1 {
+            if randomOnLaunch, wallpaperIDs.count > 1 {
                 targetID = drawNextRandomID() ?? wallpaperIDs[0]
             } else {
-                targetID = wallpaperIDs[0]
+                targetID = activeWallpaperID ?? wallpaperIDs[0]
                 activeWallpaperID = targetID
                 defaults.set(targetID, forKey: Self.activeIDKey)
             }
@@ -210,6 +219,12 @@ final class BackgroundImageStore {
         let pruned = themeModes.filter { validSet.contains($0.key) }
         if pruned.count != themeModes.count { themeModes = pruned }
         defaults.set(pruned, forKey: Self.themeMapKey)
+    }
+
+    /// 切换多壁纸模式：随机（每次打开换一张）或固定（始终使用当前壁纸）。
+    func setRandomOnLaunch(_ enabled: Bool) {
+        randomOnLaunch = enabled
+        defaults.set(enabled, forKey: Self.randomOnLaunchKey)
     }
 
     /// 开关「随壁纸自动切换深浅」；打开时立刻按当前壁纸应用主题。
@@ -309,9 +324,10 @@ final class BackgroundImageStore {
 
     // MARK: - 切图与缩略图加载
 
-    /// 从后台重新打开 App 或用户点「随机换」时调用：按洗牌袋抽下一张并在后台预解码，平滑切换。
-    func rotateRandomlyAsync() {
+    /// 从后台重新打开 App（`manual == false`）或用户手动点「随机换」（`manual == true`）时调用。
+    func rotateRandomlyAsync(manual: Bool = false) {
         guard isOn, wallpaperIDs.count > 1 else { return }
+        guard manual || randomOnLaunch else { return }
         guard let nextID = drawNextRandomID() else { return }
         activateDecodedImage(for: nextID, animated: true)
     }
@@ -601,7 +617,7 @@ final class BackgroundImageStore {
             nextInsetScale = 1.0
         } else {
             let t = max(0, min(1, nextFill / 0.30))
-            nextInsetScale = CGFloat(0.14 + 0.86 * t)
+            nextInsetScale = CGFloat(0.50 + 0.50 * t)
         }
         let nextBorderFade: Double
         if nextFill >= 0.15 {

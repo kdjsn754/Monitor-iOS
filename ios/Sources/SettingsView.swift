@@ -1287,6 +1287,9 @@ private struct AppearanceCard: View {
                 CardRule()
                 if store.isOn {
                     enabledBackgroundPanel
+                    if store.hasMultipleWallpapers {
+                        wallpaperModeRow
+                    }
                     autoThemeRow
                     opacityRow
                 } else {
@@ -1424,7 +1427,7 @@ private struct AppearanceCard: View {
                     Text("自定义背景")
                         .font(.system(size: 15, weight: .semibold))
                     Text(store.hasMultipleWallpapers
-                         ? "共 \(store.wallpaperIDs.count) 张 · 每次打开随机切换"
+                         ? "共 \(store.wallpaperIDs.count) 张 · \(store.randomOnLaunch ? "每次打开随机切换" : "已固定当前壁纸")"
                          : "壁纸已铺满 · 卡片透明度 \(Int((store.opacity * 100).rounded()))%")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -1444,7 +1447,7 @@ private struct AppearanceCard: View {
                         .buttonStyle(.plain)
 
                         Button {
-                            store.rotateRandomlyAsync()
+                            store.rotateRandomlyAsync(manual: true)
                         } label: {
                             actionLabel("随机换", icon: "shuffle",
                                         tint: .blue, fill: Color.blue.opacity(0.14))
@@ -1517,6 +1520,52 @@ private struct AppearanceCard: View {
             }
             .frame(width: 42, height: 76)
         }
+    }
+
+    /// 多壁纸切换模式：每次打开随机 vs 固定当前壁纸。
+    private var wallpaperModeRow: some View {
+        HStack(spacing: 10) {
+            Text("壁纸模式")
+                .font(.system(size: 14))
+            Spacer(minLength: 6)
+            HStack(spacing: 3) {
+                wallpaperModePill("随机", icon: "shuffle", selected: store.randomOnLaunch) {
+                    store.setRandomOnLaunch(true)
+                }
+                wallpaperModePill("固定", icon: "pin.fill", selected: !store.randomOnLaunch) {
+                    store.setRandomOnLaunch(false)
+                }
+            }
+            .padding(3)
+            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+        }
+    }
+
+    private func wallpaperModePill(_ title: String, icon: String, selected: Bool,
+                                   action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+            }
+            .foregroundStyle(selected ? Color.blue : Color.secondary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(Color.blue.opacity(0.16))
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(Color.blue.opacity(0.28), lineWidth: 0.6)
+                        }
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     /// 自动识别当前壁纸明暗并切换浅色/深色主题。
@@ -1758,9 +1807,15 @@ private struct WallpaperManagerView: View {
                     Menu {
                         if store.hasMultipleWallpapers {
                             Button {
-                                store.rotateRandomlyAsync()
+                                store.rotateRandomlyAsync(manual: true)
                             } label: {
                                 Label("随机换一张", systemImage: "shuffle")
+                            }
+                            Button {
+                                store.setRandomOnLaunch(!store.randomOnLaunch)
+                            } label: {
+                                Label(store.randomOnLaunch ? "切换为固定模式" : "切换为随机模式",
+                                      systemImage: store.randomOnLaunch ? "pin" : "shuffle")
                             }
                         }
                         Button(role: .destructive) {
@@ -1849,8 +1904,10 @@ private struct WallpaperManagerView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .monospacedDigit()
                 Text(store.hasMultipleWallpapers
-                     ? "每次打开随机切换（洗牌队列防重复），点按可立即预览"
-                     : "添加多张壁纸后，每次打开将随机使用一张")
+                     ? (store.randomOnLaunch
+                        ? "随机模式：每次打开随机切换（洗牌防重）"
+                        : "固定模式：始终使用当前选中的壁纸")
+                     : "添加多张壁纸后，可设为每次打开随机或固定")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1858,12 +1915,12 @@ private struct WallpaperManagerView: View {
             Spacer(minLength: 6)
             if store.hasMultipleWallpapers {
                 Button {
-                    store.rotateRandomlyAsync()
+                    store.setRandomOnLaunch(!store.randomOnLaunch)
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "shuffle")
+                        Image(systemName: store.randomOnLaunch ? "shuffle" : "pin.fill")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("随机换")
+                        Text(store.randomOnLaunch ? "随机" : "固定")
                             .font(.system(size: 12.5, weight: .semibold))
                     }
                     .foregroundStyle(.blue)
