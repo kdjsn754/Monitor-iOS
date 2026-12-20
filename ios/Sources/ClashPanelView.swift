@@ -74,7 +74,7 @@ struct ClashPanelView: View {
     }
 
     var body: some View {
-        ScrollView {
+        VStack(spacing: 0) {
             VStack(spacing: UI.cardSpacing) {
                 tabBar
 
@@ -87,22 +87,50 @@ struct ClashPanelView: View {
                 if activeTab == .proxies, let session = delayTestSession {
                     delayTestInlineBar(session)
                 }
-
-                switch activeTab {
-                case .proxies:
-                    proxiesContent
-                case .connections:
-                    connectionsContent
-                case .rules:
-                    rulesContent
-                }
             }
             .padding(.horizontal, UI.pagePadding)
             .padding(.top, UI.pageTopPadding)
-            .padding(.bottom, UI.pageBottomPadding)
-            .background(ScrollBounceTuning())
+            .padding(.bottom, UI.pagedBarBottomPadding)
+
+            TabView(selection: $activeTab) {
+                ScrollView {
+                    VStack(spacing: UI.cardSpacing) {
+                        proxiesContent
+                    }
+                    .padding(.horizontal, UI.pagePadding)
+                    .padding(.top, UI.pagedBodyTopPadding)
+                    .padding(.bottom, UI.pageBottomPadding)
+                    .background(ScrollBounceTuning())
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .tag(PanelTab.proxies)
+
+                ScrollView {
+                    VStack(spacing: UI.cardSpacing) {
+                        connectionsContent
+                    }
+                    .padding(.horizontal, UI.pagePadding)
+                    .padding(.top, UI.pagedBodyTopPadding)
+                    .padding(.bottom, UI.pageBottomPadding)
+                    .background(ScrollBounceTuning())
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .tag(PanelTab.connections)
+
+                ScrollView {
+                    VStack(spacing: UI.cardSpacing) {
+                        rulesContent
+                    }
+                    .padding(.horizontal, UI.pagePadding)
+                    .padding(.top, UI.pagedBodyTopPadding)
+                    .padding(.bottom, UI.pageBottomPadding)
+                    .background(ScrollBounceTuning())
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .tag(PanelTab.rules)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
         }
-        .scrollBounceBehavior(.basedOnSize)
         .themedScrollBackground()
         .primaryButtons()
         .navigationTitle("控制面板")

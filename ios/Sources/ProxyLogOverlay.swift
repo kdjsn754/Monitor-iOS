@@ -340,20 +340,9 @@ struct ProxyLogOverlayView: View {
     @State private var copied = false
     @State private var spin = false
 
-    private var cardBorder: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color.white.opacity(scheme == .dark ? 0.28 : 0.78),
-                Color.white.opacity(scheme == .dark ? 0.08 : 0.22)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
     var body: some View {
         ZStack {
-            Color.black.opacity(scheme == .dark ? 0.30 : 0.14)
+            Color.black.opacity(scheme == .dark ? 0.24 : 0.08)
                 .ignoresSafeArea()
                 .onTapGesture {
                     if !session.phase.isRunning { onClose() }
@@ -366,16 +355,9 @@ struct ProxyLogOverlayView: View {
                 CardRule()
                 footerSection
             }
-            .background {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(.ultraThinMaterial)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(cardBorder, lineWidth: 0.9)
-            }
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.38 : 0.16), radius: 28, y: 12)
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.28 : 0.12), radius: 26, y: 12)
             .padding(.horizontal, 20)
             .frame(maxWidth: 376)
         }
@@ -519,44 +501,51 @@ struct ProxyLogOverlayView: View {
     // MARK: - 底部双胶囊按钮（与全 App 按钮语言一致）
 
     private var footerSection: some View {
-        HStack(spacing: 10) {
-            Button {
-                UIPasteboard.general.string = session.fullLogText
-                copied = true
-                Task {
-                    try? await Task.sleep(for: .seconds(1.5))
-                    copied = false
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text(copied ? "已复制" : "复制日志")
-                        .font(.system(size: 14, weight: .medium))
-                }
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(Capsule().fill(Color.primary.opacity(0.08)))
-            }
-            .buttonStyle(.plain)
-            .disabled(session.lines.isEmpty)
-            .opacity(session.lines.isEmpty ? 0.45 : 1)
-
-            Button {
-                if !session.phase.isRunning { onClose() }
-            } label: {
-                Text(session.phase.isRunning ? "执行中…" : "完成")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(session.phase.isRunning ? Color.secondary : Color.white)
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    UIPasteboard.general.string = session.fullLogText
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(copied ? "已复制" : "复制日志")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(
-                        Capsule().fill(session.phase.isRunning ? Color.primary.opacity(0.08) : Color.blue)
-                    )
+                    .frame(height: 40)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .disabled(session.lines.isEmpty)
+                .opacity(session.lines.isEmpty ? 0.45 : 1)
+
+                Button {
+                    if !session.phase.isRunning { onClose() }
+                } label: {
+                    Text(session.phase.isRunning ? "执行中…" : "完成")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(session.phase.isRunning ? Color.secondary : Color.blue)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(
+                    session.phase.isRunning
+                        ? .regular
+                        : .regular.tint(Color.blue.opacity(0.18)).interactive(),
+                    in: Capsule()
+                )
+                .disabled(session.phase.isRunning)
             }
-            .buttonStyle(.plain)
-            .disabled(session.phase.isRunning)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
