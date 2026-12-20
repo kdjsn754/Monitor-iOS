@@ -2104,6 +2104,14 @@ private struct WallpaperManagerView: View {
 private struct OpacitySlider: View {
     @Binding var value: Double
 
+    private enum DragLock {
+        case undecided
+        case horizontal
+        case rejected
+    }
+
+    @State private var dragLock: DragLock = .undecided
+
     private let trackHeight: CGFloat = 6
     private let thumbSize: CGFloat = 22
 
@@ -2112,6 +2120,7 @@ private struct OpacitySlider: View {
             let radius = thumbSize / 2
             let usable = max(geo.size.width - thumbSize, 1)
             let centerX = radius + CGFloat(min(max(value, 0), 1)) * usable
+            let dragging = dragLock == .horizontal
 
             ZStack(alignment: .leading) {
                 // 底轨：0% 时也能看到一条完整、圆角的浅灰槽。
@@ -2124,18 +2133,37 @@ private struct OpacitySlider: View {
                     .frame(width: max(centerX, trackHeight), height: trackHeight)
                 Circle()
                     .fill(Color.white)
-                    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+                    .shadow(color: .black.opacity(0.18), radius: dragging ? 3 : 2, y: 1)
                     .frame(width: thumbSize, height: thumbSize)
+                    .scaleEffect(dragging ? 1.12 : 1.0)
+                    .animation(.easeOut(duration: 0.14), value: dragging)
                     .offset(x: centerX - radius)
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            // 整条都能拖，不只是那 6pt 的细轨；点哪儿直接跳到哪儿。
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
+            // v4.2.3：使用 simultaneousGesture + 横向意图锁，避免上下滚动设置页或轻碰轨道时误触改透明度。
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8)
                     .onChanged { g in
+                        if dragLock == .undecided {
+                            let dx = abs(g.translation.width)
+                            let dy = abs(g.translation.height)
+                            if dy > dx {
+                                dragLock = .rejected
+                                return
+                            }
+                            if dx >= 8 && dx > dy * 1.4 {
+                                dragLock = .horizontal
+                            } else {
+                                return
+                            }
+                        }
+                        guard dragLock == .horizontal else { return }
                         let raw = Double((g.location.x - radius) / usable)
                         value = min(max(raw, 0), 1)
+                    }
+                    .onEnded { _ in
+                        dragLock = .undecided
                     }
             )
             .accessibilityElement()
