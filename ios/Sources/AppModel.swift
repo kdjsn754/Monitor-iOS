@@ -1012,6 +1012,19 @@ final class AppModel {
     ///
     /// `quiet` 为真时不弹红字：回前台的重连会连试三次，前两次失败大概率只是
     /// Wi-Fi 还没回来，不该闪一条错误给用户看。
+    @ObservationIgnored private var reconnectToken = 0
+
+    /// 用户在「正在恢复连接」弹窗点击取消：立刻打断 SSH 重连并暂停自动重连循环。
+    func cancelReconnect() {
+        guard reconnecting else { return }
+        reconnectToken += 1
+        ssh.cancelAttempt()
+        reconnecting = false
+        autoReconnectPaused = true
+        status = "已取消恢复连接"
+        clearError()
+    }
+
     @discardableResult
     func reconnect(force: Bool, quiet: Bool = false) async -> Bool {
         // 正在「新建/切换连接」时别插一脚：那会儿 currentProfile 可能已经指向新连接，
@@ -1027,6 +1040,8 @@ final class AppModel {
             return false
         }
 
+        reconnectToken += 1
+        let token = reconnectToken
         lastReconnectAttempt = Date()
         reconnecting = true
         // 先把旧 socket 打断（v3.3.8）：上一次采集可能正卡在读写里，而所有 SSH
@@ -1040,12 +1055,14 @@ final class AppModel {
                 user: profile.user,
                 password: password
             )
+            guard token == reconnectToken else { return false }
             activePassword = password
             sessionProfileID = profile.id
             connected = true
             // 新会话刚建好，配置快照不用删（用户没在旁边改过路由器），
             // 静态信息也不占着「正在恢复连接」的时间，交给后台补。
             await bootstrapRefresh(invalidateCache: false, awaitInfo: false)
+            guard token == reconnectToken else { return false }
             startPolling()
             reconnecting = false
             lastReconnectAttempt = nil
@@ -1054,6 +1071,7 @@ final class AppModel {
             clearError()
             return true
         } catch {
+            guard token == reconnectToken else { return false }
             reconnecting = false
             status = "连接中断"
             if !quiet {

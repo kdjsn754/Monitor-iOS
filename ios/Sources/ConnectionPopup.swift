@@ -60,20 +60,9 @@ struct ConnectionPopupView: View {
         }
     }
 
-    private var cardBorder: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color.white.opacity(scheme == .dark ? 0.28 : 0.78),
-                Color.white.opacity(scheme == .dark ? 0.08 : 0.22)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
     var body: some View {
         ZStack {
-            Color.black.opacity(scheme == .dark ? 0.28 : 0.10)
+            Color.black.opacity(scheme == .dark ? 0.24 : 0.08)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {}
@@ -91,15 +80,8 @@ struct ConnectionPopupView: View {
             .frame(width: cardWidth)
             .padding(.horizontal, phase.isConnected ? 20 : 18)
             .padding(.vertical, phase.isConnected ? 22 : 18)
-            .background {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(.ultraThinMaterial)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(cardBorder, lineWidth: 0.9)
-            }
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.36 : 0.14), radius: 28, y: 12)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.28 : 0.12), radius: 26, y: 12)
         }
     }
 
@@ -201,9 +183,11 @@ struct ConnectionPopupView: View {
 
             connectingStepStrip
 
-            HStack(spacing: 10) {
-                SheetOverlayButton(title: "后台继续") { onDismiss() }
-                SheetOverlayButton(title: "停止连接", tint: .red) { onCancel() }
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    glassPopupButton("后台继续", tint: nil) { onDismiss() }
+                    glassPopupButton("停止连接", tint: .red) { onCancel() }
+                }
             }
         }
     }
@@ -284,11 +268,29 @@ struct ConnectionPopupView: View {
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
 
-            HStack(spacing: 10) {
-                SheetOverlayButton(title: "关闭") { onDismiss() }
-                SheetOverlayButton(title: "重试", tint: .blue) { onRetry() }
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    glassPopupButton("关闭", tint: nil) { onDismiss() }
+                    glassPopupButton("重试", tint: .blue) { onRetry() }
+                }
             }
         }
+    }
+
+    private func glassPopupButton(_ title: String, tint: Color?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(tint ?? Color.primary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(
+            tint.map { .regular.tint($0.opacity(0.18)).interactive() } ?? .regular.interactive(),
+            in: Capsule()
+        )
     }
 
     private func restartSpin() {

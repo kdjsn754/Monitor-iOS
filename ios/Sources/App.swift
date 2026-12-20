@@ -81,7 +81,8 @@ struct RootView: View {
                ((model.reconnecting && recoveringVisible) || model.activityTitle != nil) {
                 ActivityGlassOverlay(
                     title: model.reconnecting ? "正在恢复连接" : (model.activityTitle ?? "正在处理"),
-                    subtitle: model.reconnecting ? "正在重新建立 SSH 会话…" : (model.activitySubtitle ?? "")
+                    subtitle: model.reconnecting ? "正在重新建立 SSH 会话…" : (model.activitySubtitle ?? ""),
+                    onCancel: model.reconnecting ? { model.cancelReconnect() } : nil
                 )
                 .transition(.opacity)
                 .zIndex(2)
@@ -260,59 +261,87 @@ struct RootView: View {
     }
 }
 
-/// 恢复连接 / 后台操作浮层：轻盈通透的居中磨砂玻璃胶囊 HUD。
+/// 恢复连接 / 后台操作浮层：iOS 26 原生 Liquid Glass 液态玻璃弹窗。
 private struct ActivityGlassOverlay: View {
     @Environment(\.colorScheme) private var scheme
     let title: String
     let subtitle: String
-
-    private var capsuleBorder: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color.white.opacity(scheme == .dark ? 0.28 : 0.78),
-                Color.white.opacity(scheme == .dark ? 0.08 : 0.22)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
+    var onCancel: (() -> Void)? = nil
 
     var body: some View {
         ZStack {
             Color.black.opacity(scheme == .dark ? 0.24 : 0.08)
                 .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {}
 
-            HStack(spacing: 12) {
-                ProgressView()
-                    .tint(Color.blue)
-                    .controlSize(.regular)
+            if let onCancel {
+                VStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.blue.opacity(0.12))
+                            .frame(width: 48, height: 48)
+                        ProgressView()
+                            .tint(Color.blue)
+                            .controlSize(.regular)
+                    }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color.secondary)
+                    VStack(spacing: 4) {
+                        Text(title)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.primary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color.secondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+                        }
+                    }
+
+                    Button(action: onCancel) {
+                        Text("取消")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 40)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                }
+                .frame(width: 248)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 18)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .shadow(color: Color.black.opacity(scheme == .dark ? 0.28 : 0.12), radius: 26, y: 12)
+            } else {
+                HStack(spacing: 12) {
+                    ProgressView()
+                        .tint(Color.blue)
+                        .controlSize(.regular)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 13)
+                .frame(minWidth: 204, maxWidth: 286, alignment: .leading)
+                .glassEffect(.regular, in: Capsule())
+                .shadow(color: Color.black.opacity(scheme == .dark ? 0.28 : 0.12), radius: 22, y: 10)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 13)
-            .frame(minWidth: 204, maxWidth: 286, alignment: .leading)
-            .background {
-                Capsule()
-                    .fill(.ultraThinMaterial)
-            }
-            .overlay {
-                Capsule()
-                    .strokeBorder(capsuleBorder, lineWidth: 0.9)
-            }
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.14), radius: 22, y: 10)
         }
     }
 }
