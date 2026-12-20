@@ -46,6 +46,9 @@ struct ClashPanelView: View {
     @State private var nodesByName: [String: ClashProxyNode] = [:]
     @State private var expandedGroups: Set<String> = []
     @State private var activeGroupSheet: ClashProxyGroupSheetTarget?
+    @State private var nodeSheetSearch = ""
+    @State private var nodeSortByDelay = false
+    @State private var hideTimeoutNodes = false
     @State private var testingGroups: Set<String> = []
     @State private var testingNodes: Set<String> = []
     @State private var delayTestSession: DelayTestSession?
@@ -56,6 +59,7 @@ struct ClashPanelView: View {
     @State private var connUploadTotal: Double = 0
     @State private var connSearch = ""
     @State private var connSort: ConnSort = .traffic
+    @State private var connPaused = false
     @State private var confirmCloseAll = false
 
     @State private var rules: [ClashRuleItem] = []
@@ -119,9 +123,17 @@ struct ClashPanelView: View {
                     guard !loading else { return }
                     Task { await reloadCurrentTab() }
                 } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
+                    ZStack {
+                        if loading {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .frame(width: 24, height: 24)
                 }
                 .navBarTint()
+                .disabled(loading)
                 .accessibilityLabel("刷新控制面板")
             }
         }
@@ -132,6 +144,11 @@ struct ClashPanelView: View {
                     // 展开档控制在 0.85 避免触发 iOS 26 全屏 sheet 自动降级为不透明底。
                     .presentationDetents([.medium, .fraction(0.85)])
                     .presentationDragIndicator(.visible)
+            }
+        }
+        .onChange(of: activeGroupSheet) { _, newValue in
+            if newValue != nil {
+                nodeSheetSearch = ""
             }
         }
         .onAppear {
@@ -168,15 +185,12 @@ struct ClashPanelView: View {
                 }
             }
         }
-        .task {
-            try? await Task.sleep(for: .milliseconds(120))
-            if Task.isCancelled { return }
-            await loadProxiesOverview()
-        }
         .task(id: activeTab) {
             switch activeTab {
             case .proxies:
                 if !loaded {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if Task.isCancelled { return }
                     await loadProxiesOverview()
                 }
             case .connections:
@@ -184,7 +198,9 @@ struct ClashPanelView: View {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
                     if Task.isCancelled || activeTab != .connections { break }
-                    await loadConnections(silent: true)
+                    if !connPaused {
+                        await loadConnections(silent: true)
+                    }
                 }
             case .rules:
                 if !rulesLoaded {
@@ -350,8 +366,42 @@ struct ClashPanelView: View {
         }
     }
 
+    private func filteredSheetNodes(for group: ClashProxyGroup) -> [String] {
+        let kw = nodeSheetSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var list = group.all.filter { name in
+            if !kw.isEmpty && !name.lowercased().contains(kw) {
+                return false
+            }
+            if hideTimeoutNodes, name != group.now {
+                if let d = resolvedDelay(for: name), d <= 0 {
+                    return false
+                }
+            }
+            return true
+        }
+        if nodeSortByDelay {
+            list.sort { a, b in
+                let da = resolvedDelay(for: a)
+                let db = resolvedDelay(for: b)
+                let rankA: Int = {
+                    guard let d = da else { return 1_000_000 }
+                    return d > 0 ? d : 2_000_000
+                }()
+                let rankB: Int = {
+                    guard let d = db else { return 1_000_000 }
+                    return d > 0 ? d : 2_000_000
+                }()
+                if rankA != rankB { return rankA < rankB }
+                return a.localizedStandardCompare(b) == .orderedAscending
+            }
+        }
+        return list
+    }
+
     private func groupNodePickerSheet(_ group: ClashProxyGroup) -> some View {
         let isTesting = testingGroups.contains(group.name)
+        let activeSession = (delayTestSession?.groupName == group.name) ? delayTestSession : nil
+        let visibleNodes = filteredSheetNodes(for: group)
         let columns = [
             GridItem(.flexible(), spacing: 8),
             GridItem(.flexible(), spacing: 8)
@@ -359,9 +409,103 @@ struct ClashPanelView: View {
 
         return NavigationStack {
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(group.all, id: \.self) { nodeName in
-                        proxyNodeTile(group: group, nodeName: nodeName)
+                VStack(spacing: 10) {
+                    if group.all.count > 6 {
+                        searchField(text: $nodeSheetSearch, placeholder: "搜索节点名称")
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                nodeSortByDelay.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(nodeSortByDelay ? "按延迟排序" : "默认排序")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .foregroundStyle(nodeSortByDelay ? Color.blue : Color.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background {
+                                Capsule().fill(
+                                    (nodeSortByDelay ? Color.blue : Color.primary)
+                                        .opacity(colorScheme == .dark ? 0.16 : 0.08)
+                                )
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                hideTimeoutNodes.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: hideTimeoutNodes ? "eye.slash.fill" : "eye")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("隐藏超时")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .foregroundStyle(hideTimeoutNodes ? Color.blue : Color.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background {
+                                Capsule().fill(
+                                    (hideTimeoutNodes ? Color.blue : Color.primary)
+                                        .opacity(colorScheme == .dark ? 0.16 : 0.08)
+                                )
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer(minLength: 4)
+
+                        Text("\(visibleNodes.count)/\(group.all.count)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+
+                    if let session = activeSession {
+                        let total = max(session.totalCount, 1)
+                        let completed = min(session.completedCount, total)
+                        HStack(spacing: 8) {
+                            ProgressView(value: Double(completed), total: Double(total))
+                                .tint(.blue)
+                            Text("\(completed)/\(total)")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            if !session.finished {
+                                Button("取消") {
+                                    cancelDelayTest()
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.red)
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+                        }
+                    }
+
+                    if visibleNodes.isEmpty {
+                        emptyCard(icon: "magnifyingglass",
+                                  title: "没有匹配的节点",
+                                  subtitle: "尝试清空搜索词或关闭「隐藏超时」。")
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 8) {
+                            ForEach(visibleNodes, id: \.self) { nodeName in
+                                proxyNodeTile(group: group, nodeName: nodeName)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, UI.pagePadding)
@@ -374,14 +518,20 @@ struct ClashPanelView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
-                        guard !isTesting else { return }
-                        activeGroupSheet = nil
-                        startGroupDelayTest(group)
+                        if isTesting {
+                            cancelDelayTest()
+                        } else {
+                            startGroupDelayTest(group)
+                        }
                     } label: {
-                        Image(systemName: "bolt.fill")
+                        if isTesting {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "bolt.fill")
+                        }
                     }
                     .navBarTint()
-                    .accessibilityLabel("测速 \(group.name)")
+                    .accessibilityLabel(isTesting ? "取消测速" : "测速 \(group.name)")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") {
@@ -662,6 +812,28 @@ struct ClashPanelView: View {
                 }
 
                 Spacer(minLength: 6)
+
+                Button {
+                    connPaused.toggle()
+                    if !connPaused {
+                        Task { await loadConnections(silent: true) }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: connPaused ? "play.fill" : "pause.fill")
+                            .font(.system(size: 10.5))
+                        Text(connPaused ? "继续" : "暂停")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(connPaused ? Color.orange : Color.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background {
+                        Capsule().fill((connPaused ? Color.orange : Color.primary)
+                            .opacity(colorScheme == .dark ? 0.16 : 0.08))
+                    }
+                }
+                .buttonStyle(.plain)
 
                 Button {
                     guard !connections.isEmpty else { return }

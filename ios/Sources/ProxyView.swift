@@ -11,6 +11,8 @@ struct ProxyView: View {
     @State private var configCenterTab: ProxyConfigTab = .configs
     /// 右上角刷新的进行中标记：只用来把按钮换成转圈、拦住连点，不参与任何数据逻辑。
     @State private var refreshing = false
+    /// 关闭 OpenClash 二次确认弹窗，避免误触直接断网。
+    @State private var confirmStopOpenClash = false
 
     private var oc: OpenClashInfo { model.openClash }
     /// 只要确认装着就按运行状态上色；其余情况一律灰色（不能给「没装」和「没读过」配色）。
@@ -87,18 +89,18 @@ struct ProxyView: View {
             .background { AppBackground() }
             // v2.3.3：同概览页，标题和刷新钮搬进导航栏，导航栏常驻（详见 Glass.swift 的 `pageChrome`）。
             .pageChrome("代理") {
-                // v2.3.14：刷新期间按钮原地换成转圈。以前这里按下去什么都不动——
-                // 因为代理页那几项（流量 / 连接数）本来就每 2 秒自己刷，界面看不出变化，
-                // 用户的原话是「点了没反应」。
-                if refreshing {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 38, height: 38)
-                } else {
-                    HeaderButton("arrow.triangle.2.circlepath") {
-                        Task { await refresh() }
+                // v2.3.14：刷新期间按钮原地换成转圈；用固定尺寸 ZStack 防切换跳动。
+                ZStack {
+                    if refreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        HeaderButton("arrow.triangle.2.circlepath") {
+                            Task { await refresh() }
+                        }
                     }
                 }
+                .frame(width: 38, height: 38)
             }
             // 不挂 .refreshable（v2.1.8）：导航栏整条被隐藏之后，系统下拉刷新控件
             // 没有导航栏可以依附，顶部 inset 只能由滚动视图自己估，于是下拉时内容
@@ -130,6 +132,31 @@ struct ProxyView: View {
             .navigationDestination(isPresented: $showConfigCenter) {
                 ProxyConfigCenterView(initialTab: configCenterTab)
             }
+            .overlay {
+                if confirmStopOpenClash {
+                    SheetOverlay(onDismiss: { confirmStopOpenClash = false }) {
+                        SheetOverlayCard {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("关闭 OpenClash？")
+                                    .font(.system(size: 17, weight: .semibold))
+                                Text("关闭后将停止代理内核并清除代理规则，正在进行的代理连接会中断。")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            HStack(spacing: 10) {
+                                SheetOverlayButton(title: "取消") {
+                                    confirmStopOpenClash = false
+                                }
+                                SheetOverlayButton(title: "确认关闭", tint: .red) {
+                                    confirmStopOpenClash = false
+                                    Task { await model.stopOpenClash() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -153,6 +180,7 @@ struct ProxyView: View {
         // 那时再读 OpenClash 才是新会话上的数据。
         await model.manualRefresh()
         await model.refreshOpenClash()
+        await model.loadSubscriptions(silent: true)
     }
 
     // MARK: - 状态、操作与控制面板
@@ -205,12 +233,21 @@ struct ProxyView: View {
                 .opacity(model.ocStateLoaded && !oc.running ? 0.55 : 1)
 
                 HStack(spacing: 8) {
+                    let startDisabled = model.ocStateLoaded && oc.running
+                    let stopDisabled = model.ocStateLoaded && !oc.running
+
                     actionChip("启动", icon: "play.fill", color: .blue) {
                         await model.startOpenClash()
                     }
+                    .disabled(startDisabled)
+                    .opacity(startDisabled ? 0.42 : 1)
+
                     actionChip("关闭", icon: "stop.fill", color: .red) {
-                        await model.stopOpenClash()
+                        confirmStopOpenClash = true
                     }
+                    .disabled(stopDisabled)
+                    .opacity(stopDisabled ? 0.42 : 1)
+
                     actionChip("重启", icon: "arrow.clockwise", color: .blue) {
                         await model.restartOpenClash()
                     }
@@ -246,6 +283,7 @@ struct ProxyView: View {
     private func modeButton(_ title: String, value: String) -> some View {
         let selected = oc.mode == value
         return Button {
+            guard !selected else { return }
             Task {
                 await model.switchMode(value)
                 await model.refreshOpenClash()
@@ -526,7 +564,7 @@ struct ProxyView: View {
                             Image(systemName: "antenna.radiowaves.left.and.right")
                                 .font(.system(size: 11, weight: .semibold))
                         }
-                        Text(model.accessChecking ? "检测中…" : "重新检测")
+                        Text(model.accessChecking ? "检测中…" : (testedCount == 0 ? "开始检测" : "重新检测"))
                             .font(.system(size: 12, weight: .medium))
                     }
                     .frame(maxWidth: .infinity)
@@ -536,7 +574,8 @@ struct ProxyView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(model.accessChecking)
+                .disabled(model.accessChecking || model.busy || !model.connected)
+                .opacity((model.busy || !model.connected) ? 0.55 : 1)
             }
         }
     }
@@ -1105,14 +1144,7 @@ private struct ProxyConfigCenterView: View {
     }
 
     private func matchingSubscription(forConfig file: String) -> ProxySubscription? {
-        let stem = (file as NSString).deletingPathExtension
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        let raw = file.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return model.subscriptions.first {
-            let name = $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return name == stem || name == raw
-        }
+        model.subscriptions.first { $0.matchesConfigFile(file) }
     }
 
     // MARK: - 订阅源分页
@@ -1189,8 +1221,9 @@ private struct ProxyConfigCenterView: View {
     }
 
     private func subscriptionCard(_ sub: ProxySubscription) -> some View {
-        let isActive = "\(sub.name).yaml" == liveApplied
-        let anyBusy = model.subsBusy != nil
+        let isActive = !liveApplied.isEmpty && sub.matchesConfigFile(liveApplied)
+        let matchedConfigFile = configs.first { sub.matchesConfigFile($0) }
+        let anyBusy = model.subsBusy != nil || model.busy
         let downloadingThis = model.subsBusy == sub.name
         let dark = colorScheme == .dark
 
@@ -1264,6 +1297,14 @@ private struct ProxyConfigCenterView: View {
                 .disabled(anyBusy)
 
                 Menu {
+                    if let configFile = matchedConfigFile, !isActive {
+                        Button {
+                            pendingSwitchConfig = configFile
+                        } label: {
+                            Label("设为当前配置", systemImage: "checkmark.circle")
+                        }
+                    }
+
                     Button {
                         Task { await model.setSubscriptionEnabled(sub, !sub.enabled) }
                     } label: {
@@ -1311,7 +1352,7 @@ private struct ProxyConfigCenterView: View {
 
     private func triggerUpdate(_ targets: [ProxySubscription]) {
         guard !targets.isEmpty, model.subsBusy == nil else { return }
-        if !liveApplied.isEmpty, targets.contains(where: { "\($0.name).yaml" == liveApplied }) {
+        if !liveApplied.isEmpty, targets.contains(where: { $0.matchesConfigFile(liveApplied) }) {
             pendingUpdate = UpdateRequest(targets: targets)
         } else {
             Task { await model.updateSubscriptions(targets) }
@@ -1568,7 +1609,13 @@ private struct SubscriptionEditView: View {
             } header: {
                 Text("订阅")
             } footer: {
-                Text("一行一个地址。名称会成为配置文件名（如 吹雪云.yaml），不能带引号或斜杠，也不能和已有订阅重名。")
+                VStack(alignment: .leading, spacing: 4) {
+                    if let problem = nameProblem, !name.isEmpty {
+                        Label(problem, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                    Text("一行一个地址。名称会成为配置文件名（如 吹雪云.yaml），不能带引号或斜杠，也不能和已有订阅重名。")
+                }
             }
 
             // 节点筛选：关键词可能写三四行，塞在编辑页里只能看见两行，所以单独一页。
@@ -1577,6 +1624,7 @@ private struct SubscriptionEditView: View {
                     KeywordEditor(title: "包含关键词",
                                   hint: "命中才保留。留空就是不筛，所有节点都留下。",
                                   placeholder: "每行一个，例如 香港",
+                                  exampleEffect: "名字里同时有这两个词，才保留",
                                   text: $keywords)
                 } label: {
                     summary("包含关键词", keywords)
@@ -1586,6 +1634,7 @@ private struct SubscriptionEditView: View {
                     KeywordEditor(title: "排除关键词",
                                   hint: "命中就丢掉。留空就是不排除。",
                                   placeholder: "每行一个，例如 过期",
+                                  exampleEffect: "名字里同时有这两个词，就排除",
                                   text: $excludeKeywords)
                 } label: {
                     summary("排除关键词", excludeKeywords)
@@ -1771,7 +1820,7 @@ private struct SubscriptionEditView: View {
         guard let saved else { return }
 
         // 替换的正是当前在跑的那份：不重启内核等于白更新。
-        let isActive = "\(saved.name).yaml" == model.currentConfigName
+        let isActive = !model.currentConfigName.isEmpty && saved.matchesConfigFile(model.currentConfigName)
         let verb = isEditing ? "更新" : "添加"
         let initLogs = ["已\(verb)订阅配置【\(saved.name)】到路由器，开始下载并校验配置文件…"]
         if !keepOpen {
@@ -1791,6 +1840,7 @@ private struct KeywordEditor: View {
     let title: String
     let hint: String
     let placeholder: String
+    let exampleEffect: String
     @Binding var text: String
 
     @FocusState private var focused: Bool
@@ -1823,7 +1873,7 @@ private struct KeywordEditor: View {
                 Text("新加坡&奈飞")
                     .font(.system(size: 15, design: .monospaced))
                     .adaptiveRowBackground()
-                Text("名字里同时有这两个词，才保留")
+                Text(exampleEffect)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .adaptiveRowBackground()

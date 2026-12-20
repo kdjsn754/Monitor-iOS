@@ -4534,7 +4534,10 @@ private struct NetVap {
                           keywords: [String], excludeKeywords: [String],
                           defaultExcludeKeywords: [String] = []) async -> ProxySubscription? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedLines = address.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let body = cleanedLines.joined(separator: "\n")
         guard !trimmed.isEmpty, !body.isEmpty else {
             presentError("名称和订阅地址都不能为空")
             return nil
@@ -4992,7 +4995,6 @@ private struct NetVap {
             try? await Task.sleep(for: .milliseconds(1200))
             guard connected, !accessChecking, !Task.isCancelled else { return }
         }
-        lastAccessCheckAt = Date()
         accessChecking = true
         defer { accessChecking = false }
 
@@ -5026,6 +5028,7 @@ private struct NetVap {
                 check.latency = result.1
                 return check
             }
+            lastAccessCheckAt = Date()
             if !silent { clearError() }
         } catch {
             if !silent { presentError(describe(error)) }

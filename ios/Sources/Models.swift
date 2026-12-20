@@ -1228,6 +1228,18 @@ struct ProxySubscription: Identifiable, Hashable {
     /// 有没有配过筛选。空 = 不筛，全部节点都留下。
     var hasFilters: Bool { !keywords.isEmpty || !excludeKeywords.isEmpty || !defaultExcludeKeywords.isEmpty }
 
+    /// 判断某个配置文件名（如 `吹雪云.yaml` / `MySub.yml`）是否对应该订阅（忽略大小写与扩展名差异）。
+    func matchesConfigFile(_ fileName: String) -> Bool {
+        let raw = fileName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !raw.isEmpty else { return false }
+        let stem = (fileName as NSString).deletingPathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let subName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !subName.isEmpty else { return false }
+        return subName == stem || subName == raw
+    }
+
     var lines: [String] {
         address.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
