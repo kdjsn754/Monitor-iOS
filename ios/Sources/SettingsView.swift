@@ -1263,6 +1263,7 @@ private struct AppearanceCard: View {
     /// 正在把选中的原图读出来（iCloud 照片或批量导入时显示进度）。
     @State private var readingPick = false
     @State private var readingStatusText = "正在读取原图…"
+    @State private var confirmClearWallpapers = false
 
     private struct ThemeOption: Identifiable {
         let id: String
@@ -1287,10 +1288,6 @@ private struct AppearanceCard: View {
                 CardRule()
                 if store.isOn {
                     enabledBackgroundPanel
-                    if store.hasMultipleWallpapers {
-                        wallpaperModeRow
-                    }
-                    autoThemeRow
                     opacityRow
                 } else {
                     compactBackgroundRow
@@ -1341,6 +1338,17 @@ private struct AppearanceCard: View {
                                        self.route = nil
                                    })
             }
+        }
+        .confirmationDialog("清空全部壁纸？",
+                            isPresented: $confirmClearWallpapers,
+                            titleVisibility: .visible) {
+            Button("清空全部 \(store.wallpaperIDs.count) 张壁纸", role: .destructive) {
+                store.removeAll()
+                pickError = nil
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将移除壁纸库中的全部壁纸并关闭自定义背景。")
         }
     }
 
@@ -1437,57 +1445,35 @@ private struct AppearanceCard: View {
                 }
 
                 HStack(spacing: 6) {
-                    if store.hasMultipleWallpapers {
-                        NavigationLink {
-                            WallpaperManagerView()
-                        } label: {
-                            actionLabel("壁纸库", icon: "square.grid.2x2",
-                                        tint: .blue, fill: Color.blue.opacity(0.14))
-                        }
-                        .buttonStyle(.plain)
+                    NavigationLink {
+                        WallpaperManagerView()
+                    } label: {
+                        actionLabel("壁纸库", icon: "photo.on.rectangle",
+                                    tint: .blue, fill: Color.blue.opacity(0.14))
+                    }
+                    .buttonStyle(.plain)
 
-                        Button {
-                            store.rotateRandomlyAsync(manual: true)
-                        } label: {
-                            actionLabel("随机换", icon: "shuffle",
-                                        tint: .blue, fill: Color.blue.opacity(0.14))
-                        }
-                        .buttonStyle(.plain)
+                    Button {
+                        openAdjuster()
+                    } label: {
+                        actionLabel("调整", icon: "crop",
+                                    tint: .blue, fill: Color.blue.opacity(0.14))
+                    }
+                    .buttonStyle(.plain)
 
-                        Button {
-                            openAdjuster()
-                        } label: {
-                            actionLabel("调整", icon: "crop",
-                                        tint: .blue, fill: Color.blue.opacity(0.14))
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Button {
-                            startPicking()
-                        } label: {
-                            actionLabel("添加", icon: "photo.badge.plus",
-                                        tint: .blue, fill: Color.blue.opacity(0.14))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            openAdjuster()
-                        } label: {
-                            actionLabel("调整", icon: "crop",
-                                        tint: .blue, fill: Color.blue.opacity(0.14))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
+                    Button {
+                        if store.hasMultipleWallpapers {
+                            confirmClearWallpapers = true
+                        } else {
                             store.removeAll()
                             pickError = nil
-                        } label: {
-                            actionLabel("移除", icon: "trash",
-                                        tint: .secondary,
-                                        fill: Color(uiColor: .secondarySystemFill))
                         }
-                        .buttonStyle(.plain)
+                    } label: {
+                        actionLabel("移除", icon: "trash",
+                                    tint: .secondary,
+                                    fill: Color(uiColor: .secondarySystemFill))
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -1520,78 +1506,6 @@ private struct AppearanceCard: View {
             }
             .frame(width: 42, height: 76)
         }
-    }
-
-    /// 多壁纸切换模式：每次打开随机 vs 固定当前壁纸。
-    private var wallpaperModeRow: some View {
-        HStack(spacing: 10) {
-            Text("壁纸模式")
-                .font(.system(size: 14))
-            Spacer(minLength: 6)
-            HStack(spacing: 3) {
-                wallpaperModePill("随机", icon: "shuffle", selected: store.randomOnLaunch) {
-                    store.setRandomOnLaunch(true)
-                }
-                wallpaperModePill("固定", icon: "pin.fill", selected: !store.randomOnLaunch) {
-                    store.setRandomOnLaunch(false)
-                }
-            }
-            .padding(3)
-            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
-        }
-    }
-
-    private func wallpaperModePill(_ title: String, icon: String, selected: Bool,
-                                   action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-            }
-            .foregroundStyle(selected ? Color.blue : Color.secondary)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .background {
-                if selected {
-                    Capsule()
-                        .fill(Color.blue.opacity(0.16))
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(Color.blue.opacity(0.28), lineWidth: 0.6)
-                        }
-                }
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// 自动识别当前壁纸明暗并切换浅色/深色主题。
-    private var autoThemeRow: some View {
-        let detected = store.activeWallpaperID.flatMap { store.themeModes[$0] }
-        let subtitle: String = {
-            if !store.autoTheme { return "开启后将按壁纸明暗自动切换浅色/深色" }
-            if detected == "light" { return "当前壁纸偏亮，已自动使用浅色主题" }
-            if detected == "dark" { return "当前壁纸偏暗，已自动使用深色主题" }
-            return "将按当前壁纸明暗自动切换浅色/深色"
-        }()
-
-        return Toggle(isOn: Binding(
-            get: { store.autoTheme },
-            set: { store.setAutoTheme($0) }
-        )) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("随壁纸自动切换主题")
-                    .font(.system(size: 14))
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .blueSwitch()
     }
 
     /// 滑块调的是**卡片 / 瓦片 / 行底的透明度**，不是壁纸（v2.4.7 用户明确）。
@@ -1721,6 +1635,7 @@ private struct WallpaperManagerView: View {
     @State private var route: BackgroundRoute?
     @State private var readingPick = false
     @State private var readingStatusText = "正在读取原图…"
+    @State private var confirmClearWallpapers = false
     @State private var pickError: String?
     @State private var confirmClearAll = false
 
@@ -1898,41 +1813,114 @@ private struct WallpaperManagerView: View {
     }
 
     private var summaryCard: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("共 \(store.wallpaperIDs.count) 张壁纸")
-                    .font(.system(size: 15, weight: .semibold))
-                    .monospacedDigit()
-                Text(store.hasMultipleWallpapers
-                     ? (store.randomOnLaunch
-                        ? "随机模式：每次打开随机切换（洗牌防重）"
-                        : "固定模式：始终使用当前选中的壁纸")
-                     : "添加多张壁纸后，可设为每次打开随机或固定")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 6)
-            if store.hasMultipleWallpapers {
-                Button {
-                    store.setRandomOnLaunch(!store.randomOnLaunch)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: store.randomOnLaunch ? "shuffle" : "pin.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(store.randomOnLaunch ? "随机" : "固定")
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    .foregroundStyle(.blue)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(Color.blue.opacity(0.14), in: Capsule())
+        let detected = store.activeWallpaperID.flatMap { store.themeModes[$0] }
+        let autoThemeSub: String = {
+            if !store.autoTheme { return "开启后按当前壁纸明暗自动切换浅色/深色" }
+            if detected == "light" { return "当前壁纸偏亮，已自动使用浅色主题" }
+            if detected == "dark" { return "当前壁纸偏暗，已自动使用深色主题" }
+            return "按当前壁纸明暗自动切换浅色/深色"
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("共 \(store.wallpaperIDs.count) 张壁纸")
+                        .font(.system(size: 15, weight: .semibold))
+                        .monospacedDigit()
+                    Text(store.hasMultipleWallpapers
+                         ? (store.randomOnLaunch
+                            ? "随机模式：每次打开随机切换（洗牌防重）"
+                            : "固定模式：始终使用当前选中的壁纸")
+                         : "点击右上角 + 可一次多选添加更多壁纸")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
+                Spacer(minLength: 6)
+                if store.hasMultipleWallpapers {
+                    Button {
+                        store.rotateRandomlyAsync(manual: true)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("随机换")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(Color.blue.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+
+            if store.hasMultipleWallpapers {
+                CardRule()
+                HStack(spacing: 10) {
+                    Text("壁纸模式")
+                        .font(.system(size: 14))
+                    Spacer(minLength: 6)
+                    HStack(spacing: 3) {
+                        modePill("随机", icon: "shuffle", selected: store.randomOnLaunch) {
+                            store.setRandomOnLaunch(true)
+                        }
+                        modePill("固定", icon: "pin.fill", selected: !store.randomOnLaunch) {
+                            store.setRandomOnLaunch(false)
+                        }
+                    }
+                    .padding(3)
+                    .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                }
+            }
+
+            CardRule()
+
+            Toggle(isOn: Binding(
+                get: { store.autoTheme },
+                set: { store.setAutoTheme($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("随壁纸自动切换主题")
+                        .font(.system(size: 14))
+                    Text(autoThemeSub)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .blueSwitch()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
+    }
+
+    private func modePill(_ title: String, icon: String, selected: Bool,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+            }
+            .foregroundStyle(selected ? Color.blue : Color.secondary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(Color.blue.opacity(0.16))
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(Color.blue.opacity(0.28), lineWidth: 0.6)
+                        }
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var screenAspectRatio: CGFloat {
