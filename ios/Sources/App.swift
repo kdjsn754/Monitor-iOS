@@ -40,6 +40,8 @@ struct RootView: View {
     @State private var recoveringTask: Task<Void, Never>?
     @State private var popupDismissTask: Task<Void, Never>?
     @State private var noticeDismissTask: Task<Void, Never>?
+    /// 标记是否真正进入过后台（区分下拉通知中心的 `.inactive`），回前台时用于触发多壁纸随机切换。
+    @State private var enteredBackground = false
 
     var body: some View {
         ZStack {
@@ -166,8 +168,15 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
+                if enteredBackground {
+                    enteredBackground = false
+                    if !model.isModalActive {
+                        BackgroundImageStore.shared.rotateRandomlyAsync()
+                    }
+                }
                 Task { await model.resumeAfterForeground() }
             case .background:
+                enteredBackground = true
                 // 退到后台立刻停掉轮询，别让路由器替一个看不见的界面干活。
                 // 先记下离开时刻：回前台要据此判断「探旧会话」还是直接重连（v3.3.8）。
                 model.markBackgrounded()

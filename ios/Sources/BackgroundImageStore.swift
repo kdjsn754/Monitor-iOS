@@ -2,16 +2,13 @@ import SwiftUI
 import UIKit
 import ImageIO
 
-/// 自定义背景的「唯一真相」（v2.4.1 重写）。
+/// 自定义背景的「唯一真相」（v2.4.1 重写；v4.1.6 升级为多壁纸洗牌袋随机切换）。
 ///
-/// v2.4.0 是「图落盘 + `UserDefaults` 版本号当信号 + 各视图拿 `.task(id:)` 去读盘」：
-/// 挑图 → 写盘 → 版本号 +1 → `@AppStorage` 通知 → 视图重跑 task → 读盘 → 赋值。
-/// 这是一串隐式接力，任何一环没接上都**安静地什么都不发生**，而用户看到的就是
-/// 「换了壁纸没反应」。实测也确实是这个结果。
-///
-/// 现在改成：图就存在这个对象里，`@Observable` 直接驱动界面。裁完赋值那一刻，
-/// `AppBackground` 和设置页缩略图同时变，不经过「再读一遍磁盘」。磁盘只负责
-/// 「下次启动还在」，不参与刷新。
+/// 图就存在这个对象里，`@Observable` 直接驱动界面。磁盘只负责持久化与冷启动加载。
+/// 多张壁纸时使用「持久化洗牌袋（Shuffle Bag）+ 跨轮边界去重」：
+/// - 每一轮必须把全部壁纸不重复地展示完一遍，才会开启新一轮洗牌；
+/// - 开启新一轮时，严格避免队首与上一轮最后一张相同，4 张及以上时还会尽量避开最近刚展示过的几张，
+///   从根本上降低连续或高频重复的概率。
 @Observable
 final class BackgroundImageStore {
     static let shared = BackgroundImageStore()
@@ -31,115 +28,472 @@ final class BackgroundImageStore {
     /// 大卡片外框淡出系数：全透明时卡片边框隐身，避免贴字画框（按钮轮廓仍由 surfaceOutlineAlpha 保持）。
     var cardBorderFade: Double = 1
 
-    /// 设置页左上角那枚 54pt 的小图。
-    ///
-    /// **v2.9.6**：以前缩略图直接用 `image`（长边 2400），SwiftUI 每次求值都要把整张
-    /// 纹理缩到 54pt —— 设置页一滚动就一遍遍重绘全尺寸图，选了大图之后这一页会明显发顿。
-    /// 现在单独缩一张 240 的，只算一次。
+    /// 当前激活壁纸的 240px 缩略图。
     var thumbnail: UIImage?
 
-    /// 裁切前的原图。**懒加载**（v2.9.6）：以前 `init` 里就把它读出来，
-    /// 于是每次启动、每次进设置页都多读一张 3000 长边的 JPEG。
-    /// 它只在「调整已有背景」时才用得上，没必要为它付启动时间。
+    /// 多壁纸库：所有已添加壁纸的有序 ID 列表。
+    var wallpaperIDs: [String] = []
+
+    /// 当前正在展示的壁纸 ID。
+    var activeWallpaperID: String?
+
+    /// 设置页横滑管理栏使用的缩略图缓存（按 ID 索引，240px）。
+    var thumbnails: [String: UIImage] = [:]
+
+    /// 是否已添加多张壁纸（≥ 2 张时开启每次打开随机切换）。
+    var hasMultipleWallpapers: Bool { wallpaperIDs.count > 1 }
+
+    /// 裁切前的原图（按当前激活壁纸懒加载，供「调整」使用）。
     var original: UIImage? {
         get {
-            if originalLoaded { return cachedOriginal }
-            originalLoaded = true
-            cachedOriginal = Self.read(Self.originalURL) ?? image
+            guard let id = activeWallpaperID else { return image }
+            if originalLoadedID == id { return cachedOriginal }
+            originalLoadedID = id
+            cachedOriginal = Self.read(Self.originalURL(for: id)) ?? image
             return cachedOriginal
         }
         set {
             cachedOriginal = newValue
-            originalLoaded = true
+            originalLoadedID = activeWallpaperID
         }
     }
 
     @ObservationIgnored private var cachedOriginal: UIImage?
-    @ObservationIgnored private var originalLoaded = false
+    @ObservationIgnored private var originalLoadedID: String?
+    @ObservationIgnored private var rotateToken: UInt64 = 0
 
     var isOn = false
 
     /// **卡片 / 瓦片 / 行底的透明度**（v2.4.7 起与壁纸无关）。
-    ///
-    /// 0 = 卡片全实心（默认样子），1 = 卡片填充为 0、只剩一圈发丝边。
-    /// 壁纸本身永远按原图铺满，不跟这个值走——用户说得很直接：
-    /// 「调整透明度是模块瓦片控件这些的透明度，不是给背景也蒙上」。
-    /// 键名沿用 v2.4.0 的 `customBackgroundOpacity`，老用户的 0.6 升级后照样是 60%。
+    /// 0 = 卡片全实心，1 = 卡片填充为 0、只剩轮廓；壁纸本身始终按原图铺满。
     var opacity: Double = 0.6
 
     @ObservationIgnored private let defaults = UserDefaults.standard
 
-    /// v2.4.4：这三个键同时是 `@AppStorage` 的刷新信号，所以不能藏在 private enum 里。
-    /// `on` / `opacity` 由视图直接读；`version` 每换一次图 +1，专门用来通知
-    /// 「同一张开关状态换了一张新图」——只盯 `on` 是看不出换图的。
     static let onKey = "customBackgroundOn"
     static let opacityKey = "customBackgroundOpacity"
     static let versionKey = "customBackgroundVersion"
 
-    /// 沿用 v2.4.0 的文件名，老用户的背景图升级后照样在。
-    private static var croppedURL: URL { fileURL("app-background.jpg") }
-    private static var originalURL: URL { fileURL("app-background-original.jpg") }
+    private static let idsKey = "customWallpaperIDs"
+    private static let activeIDKey = "customWallpaperActiveID"
+    private static let bagKey = "customWallpaperShuffleBag"
+    private static let recentKey = "customWallpaperRecentIDs"
+
+    /// 兼容老版本的单图文件路径（仅用于一次性无缝迁移）。
+    private static var legacyCroppedURL: URL { fileURL("app-background.jpg") }
+    private static var legacyOriginalURL: URL { fileURL("app-background-original.jpg") }
+
+    private static var wallpapersDir: URL { fileURL("wallpapers") }
+    private static func croppedURL(for id: String) -> URL {
+        wallpapersDir.appendingPathComponent("\(id)-cropped.jpg")
+    }
+    private static func originalURL(for id: String) -> URL {
+        wallpapersDir.appendingPathComponent("\(id)-original.jpg")
+    }
 
     init() {
         isOn = defaults.bool(forKey: BackgroundImageStore.onKey)
         if let saved = defaults.object(forKey: BackgroundImageStore.opacityKey) as? Double {
             opacity = min(max(saved, 0), 1)
         }
-        let decoded = Self.loadDisplayImage(from: Self.croppedURL)
-        displayImage = decoded
-        image = decoded
-        // 缩略图直接从文件按 240 出（ImageIO 不解全图），进设置页不再为一张小图
-        // 把整张 2400 的位图先解一遍。
-        thumbnail = BackgroundCropper.downsample(url: Self.croppedURL, maxSide: 240)
-        // 文件没了（清缓存、迁移失败）就别显示「已设置」——卡片跟着空出来。
-        if displayImage == nil { isOn = false }
+
+        migrateLegacyIfNeeded()
+        loadIndexFromDefaults()
+
+        // 冷启动时若已开启背景且有多张壁纸，直接按洗牌袋抽下一张作为首帧壁纸（无先闪旧图）。
+        if isOn, !wallpaperIDs.isEmpty {
+            let targetID: String
+            if wallpaperIDs.count > 1 {
+                targetID = drawNextRandomID() ?? wallpaperIDs[0]
+            } else {
+                targetID = wallpaperIDs[0]
+                activeWallpaperID = targetID
+                defaults.set(targetID, forKey: Self.activeIDKey)
+            }
+            let url = Self.croppedURL(for: targetID)
+            let decoded = Self.loadDisplayImage(from: url)
+            displayImage = decoded
+            image = decoded
+            let thumb = BackgroundCropper.downsample(url: url, maxSide: 240)
+            thumbnail = thumb
+            if let thumb { thumbnails[targetID] = thumb }
+        }
+
+        if displayImage == nil {
+            isOn = false
+        }
         syncSurfaceAlpha()
     }
 
-    // MARK: - 改
+    // MARK: - 迁移与索引持久化
 
-    /// 裁完调用。`original` 传进来的是裁切前的原图，一起落盘供下次「调整」。
+    private func migrateLegacyIfNeeded() {
+        let existing = defaults.stringArray(forKey: Self.idsKey) ?? []
+        guard existing.isEmpty else { return }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: Self.legacyCroppedURL.path) else { return }
+
+        let id = UUID().uuidString
+        try? fm.createDirectory(at: Self.wallpapersDir, withIntermediateDirectories: true)
+        do {
+            try fm.moveItem(at: Self.legacyCroppedURL, to: Self.croppedURL(for: id))
+        } catch {
+            try? fm.copyItem(at: Self.legacyCroppedURL, to: Self.croppedURL(for: id))
+            try? fm.removeItem(at: Self.legacyCroppedURL)
+        }
+        if fm.fileExists(atPath: Self.legacyOriginalURL.path) {
+            do {
+                try fm.moveItem(at: Self.legacyOriginalURL, to: Self.originalURL(for: id))
+            } catch {
+                try? fm.copyItem(at: Self.legacyOriginalURL, to: Self.originalURL(for: id))
+                try? fm.removeItem(at: Self.legacyOriginalURL)
+            }
+        }
+        defaults.set([id], forKey: Self.idsKey)
+        defaults.set(id, forKey: Self.activeIDKey)
+        defaults.set([id], forKey: Self.recentKey)
+        defaults.set([], forKey: Self.bagKey)
+    }
+
+    private func loadIndexFromDefaults() {
+        let fm = FileManager.default
+        let savedIDs = defaults.stringArray(forKey: Self.idsKey) ?? []
+        // 过滤掉磁盘上已丢失的文件，避免空槽位。
+        let validIDs = savedIDs.filter { fm.fileExists(atPath: Self.croppedURL(for: $0).path) }
+        wallpaperIDs = validIDs
+        if validIDs != savedIDs {
+            defaults.set(validIDs, forKey: Self.idsKey)
+        }
+        let savedActive = defaults.string(forKey: Self.activeIDKey)
+        if let savedActive, validIDs.contains(savedActive) {
+            activeWallpaperID = savedActive
+        } else {
+            activeWallpaperID = validIDs.first
+        }
+    }
+
+    private func saveIDs() {
+        defaults.set(wallpaperIDs, forKey: Self.idsKey)
+        defaults.set(activeWallpaperID, forKey: Self.activeIDKey)
+    }
+
+    // MARK: - 洗牌袋防重算法（Shuffle Bag + Anti-Repeat）
+
+    /// 从持久化洗牌袋中抽取下一张壁纸 ID：
+    /// 1. 每轮必须走完所有壁纸才会重新洗牌；
+    /// 2. 重洗时确保队首 != 当前壁纸；
+    /// 3. 壁纸 ≥ 4 张时，进一步尽量避免队首落在最近展示过的 `recent` 历史里。
+    private func drawNextRandomID() -> String? {
+        guard !wallpaperIDs.isEmpty else { return nil }
+        if wallpaperIDs.count == 1 {
+            let only = wallpaperIDs[0]
+            activeWallpaperID = only
+            defaults.set(only, forKey: Self.activeIDKey)
+            return only
+        }
+
+        let validSet = Set(wallpaperIDs)
+        var bag = (defaults.stringArray(forKey: Self.bagKey) ?? []).filter { validSet.contains($0) }
+        var recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter { validSet.contains($0) }
+        let current = activeWallpaperID
+
+        // 若袋子为空，开启新一轮洗牌并做跨轮边界去重。
+        if bag.isEmpty {
+            bag = buildFreshShuffleBag(avoidingCurrent: current, recent: recent)
+        } else if let current, bag.first == current {
+            // 防御性处理：如果袋子队首恰好等于当前图，把它和后面任意一张交换。
+            if let swapIdx = bag.indices.first(where: { bag[$0] != current }) {
+                bag.swapAt(0, swapIdx)
+            } else {
+                bag = buildFreshShuffleBag(avoidingCurrent: current, recent: recent)
+            }
+        }
+
+        guard !bag.isEmpty else { return wallpaperIDs.first }
+        let picked = bag.removeFirst()
+
+        // 更新最近展示历史（窗口长度随总数自适应，最多保留总数一半且不超过 count - 1）。
+        recent.removeAll { $0 == picked }
+        recent.append(picked)
+        let recentLimit = min(wallpaperIDs.count - 1, max(1, wallpaperIDs.count / 2))
+        if recent.count > recentLimit {
+            recent = Array(recent.suffix(recentLimit))
+        }
+
+        activeWallpaperID = picked
+        defaults.set(picked, forKey: Self.activeIDKey)
+        defaults.set(bag, forKey: Self.bagKey)
+        defaults.set(recent, forKey: Self.recentKey)
+        return picked
+    }
+
+    private func buildFreshShuffleBag(avoidingCurrent current: String?, recent: [String]) -> [String] {
+        var shuffled = wallpaperIDs.shuffled()
+        guard shuffled.count >= 2 else { return shuffled }
+
+        // 第一优先级：新一轮队首绝不等于当前正在显示的这张。
+        if let current, shuffled[0] == current {
+            if let swapIdx = shuffled.indices.dropFirst().first(where: { shuffled[$0] != current }) {
+                shuffled.swapAt(0, swapIdx)
+            }
+        }
+
+        // 第二优先级（≥ 4 张时）：如果队首落在最近刚展示过的历史里，尽量换成非 recent 的图。
+        if shuffled.count >= 4 {
+            let recentSet = Set(recent)
+            if recentSet.contains(shuffled[0]) {
+                if let betterIdx = shuffled.indices.dropFirst().first(where: { !recentSet.contains(shuffled[$0]) }) {
+                    shuffled.swapAt(0, betterIdx)
+                }
+            }
+        }
+        return shuffled
+    }
+
+    // MARK: - 切图与缩略图加载
+
+    /// 从后台重新打开 App 或用户点「随机换」时调用：按洗牌袋抽下一张并在后台预解码，平滑切换。
+    func rotateRandomlyAsync() {
+        guard isOn, wallpaperIDs.count > 1 else { return }
+        guard let nextID = drawNextRandomID() else { return }
+        activateDecodedImage(for: nextID, animated: true)
+    }
+
+    /// 手动选中壁纸库里的指定壁纸（用于设置页点缩略图预览或准备调整某张）。
+    func select(id: String) {
+        guard wallpaperIDs.contains(id), activeWallpaperID != id else { return }
+        activeWallpaperID = id
+        defaults.set(id, forKey: Self.activeIDKey)
+        // 从当前洗牌袋移除已手动看过的这张，避免下一次打开立刻又抽到它。
+        var bag = defaults.stringArray(forKey: Self.bagKey) ?? []
+        bag.removeAll { $0 == id }
+        defaults.set(bag, forKey: Self.bagKey)
+        var recent = defaults.stringArray(forKey: Self.recentKey) ?? []
+        recent.removeAll { $0 == id }
+        recent.append(id)
+        let recentLimit = min(max(1, wallpaperIDs.count - 1), max(1, wallpaperIDs.count / 2))
+        if recent.count > recentLimit { recent = Array(recent.suffix(recentLimit)) }
+        defaults.set(recent, forKey: Self.recentKey)
+
+        activateDecodedImage(for: id, animated: true)
+    }
+
+    private func activateDecodedImage(for id: String, animated: Bool) {
+        rotateToken &+= 1
+        let token = rotateToken
+        let url = Self.croppedURL(for: id)
+        Task.detached(priority: .userInitiated) {
+            let decoded = Self.loadDisplayImage(from: url)
+            let thumb = BackgroundCropper.downsample(url: url, maxSide: 240)
+            await MainActor.run { [weak self] in
+                guard let self, self.rotateToken == token, let decoded else { return }
+                let applyChange = {
+                    self.image = decoded
+                    self.displayImage = decoded
+                    if let thumb {
+                        self.thumbnail = thumb
+                        self.thumbnails[id] = thumb
+                    }
+                    self.cachedOriginal = nil
+                    self.originalLoadedID = nil
+                }
+                if animated {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        applyChange()
+                    }
+                } else {
+                    applyChange()
+                }
+                self.bumpVersion()
+            }
+        }
+    }
+
+    /// 异步补齐设置页多图横滑栏所需的 240px 缩略图。
+    func loadThumbnailsIfNeeded() {
+        let missing = wallpaperIDs.filter { thumbnails[$0] == nil }
+        guard !missing.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            var loaded: [String: UIImage] = [:]
+            for id in missing {
+                if let img = BackgroundCropper.downsample(url: Self.croppedURL(for: id), maxSide: 240) {
+                    loaded[id] = img
+                }
+            }
+            guard !loaded.isEmpty else { return }
+            let batch = loaded
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                for (id, img) in batch where self.wallpaperIDs.contains(id) {
+                    self.thumbnails[id] = img
+                    if id == self.activeWallpaperID, self.thumbnail == nil {
+                        self.thumbnail = img
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 增 / 改 / 删
+
+    /// 兼容旧调用：若当前已有壁纸则替换当前这张，否则新增一张。
     func apply(cropped: UIImage, original source: UIImage?) {
+        if activeWallpaperID != nil {
+            replaceCurrent(cropped: cropped, original: source)
+        } else {
+            add(cropped: cropped, original: source, activate: true)
+        }
+    }
+
+    /// 添加一张新壁纸到壁纸库，可选是否立即设为当前展示。
+    @discardableResult
+    func add(cropped: UIImage, original source: UIImage?, activate: Bool = true) -> String {
+        let id = UUID().uuidString
         let ready = BackgroundCropper.downscale(cropped, maxSide: Self.screenMaxPixelSide)
         let prepared = ready.preparingForDisplay() ?? ready
-        image = prepared
-        displayImage = prepared
-        thumbnail = BackgroundCropper.downscale(ready, maxSide: 240)
+        let thumb = BackgroundCropper.downscale(ready, maxSide: 240)
+
+        wallpaperIDs.append(id)
+        thumbnails[id] = thumb
+
+        let croppedTarget = Self.croppedURL(for: id)
+        let originalTarget = Self.originalURL(for: id)
         Task.detached(priority: .utility) {
-            Self.write(ready, to: Self.croppedURL)
+            Self.write(ready, to: croppedTarget)
+            if let source {
+                Self.write(source, to: originalTarget)
+            }
         }
 
-        if let source {
-            // `source` 已经是 `handlePickerItem` 里按 3000 解过的，这里只补一次落盘。
-            // **落盘放后台**：它只服务「以后再点调整」，丢了也不影响当前背景，
-            // 没必要让用户点完「使用」还等一次 JPEG 编码。
-            cachedOriginal = source
-            Task.detached(priority: .utility) {
-                Self.write(source, to: Self.originalURL)
-            }
-        } else if cachedOriginal == nil {
-            cachedOriginal = ready
+        // 把新壁纸加入当前洗牌袋（如果不是马上激活，就让它能尽快在当前轮被抽到）。
+        var bag = defaults.stringArray(forKey: Self.bagKey) ?? []
+        if !activate {
+            bag.append(id)
+            bag.shuffle()
+            defaults.set(bag, forKey: Self.bagKey)
         }
-        originalLoaded = true
+
+        if activate || activeWallpaperID == nil {
+            activeWallpaperID = id
+            image = prepared
+            displayImage = prepared
+            thumbnail = thumb
+            cachedOriginal = source ?? ready
+            originalLoadedID = id
+
+            var recent = defaults.stringArray(forKey: Self.recentKey) ?? []
+            recent.removeAll { $0 == id }
+            recent.append(id)
+            defaults.set(recent, forKey: Self.recentKey)
+        }
 
         isOn = true
         defaults.set(true, forKey: BackgroundImageStore.onKey)
-        // 从没设过背景的人第一次选图，直接给一个「看得出有变化」的默认值。
-        if opacity < 0.35 { opacity = 0.6; defaults.set(opacity, forKey: BackgroundImageStore.opacityKey) }
+        if opacity < 0.35 {
+            opacity = 0.6
+            defaults.set(opacity, forKey: BackgroundImageStore.opacityKey)
+        }
+        saveIDs()
+        syncSurfaceAlpha()
+        bumpVersion()
+        return id
+    }
+
+    /// 调整当前壁纸裁切后，原地更新当前壁纸文件与内存位图。
+    func replaceCurrent(cropped: UIImage, original source: UIImage?) {
+        guard let id = activeWallpaperID, wallpaperIDs.contains(id) else {
+            add(cropped: cropped, original: source, activate: true)
+            return
+        }
+        let ready = BackgroundCropper.downscale(cropped, maxSide: Self.screenMaxPixelSide)
+        let prepared = ready.preparingForDisplay() ?? ready
+        let thumb = BackgroundCropper.downscale(ready, maxSide: 240)
+
+        image = prepared
+        displayImage = prepared
+        thumbnail = thumb
+        thumbnails[id] = thumb
+
+        let croppedTarget = Self.croppedURL(for: id)
+        let originalTarget = Self.originalURL(for: id)
+        Task.detached(priority: .utility) {
+            Self.write(ready, to: croppedTarget)
+        }
+        if let source {
+            cachedOriginal = source
+            originalLoadedID = id
+            Task.detached(priority: .utility) {
+                Self.write(source, to: originalTarget)
+            }
+        } else if cachedOriginal == nil {
+            cachedOriginal = ready
+            originalLoadedID = id
+        }
+
+        isOn = true
+        defaults.set(true, forKey: BackgroundImageStore.onKey)
+        if opacity < 0.35 {
+            opacity = 0.6
+            defaults.set(opacity, forKey: BackgroundImageStore.opacityKey)
+        }
         syncSurfaceAlpha()
         bumpVersion()
     }
 
+    /// 删除指定单张壁纸；若删的是当前激活图则无缝切到下一张，若已清空则关闭背景。
+    func remove(id: String) {
+        guard let idx = wallpaperIDs.firstIndex(of: id) else { return }
+        wallpaperIDs.remove(at: idx)
+        thumbnails.removeValue(forKey: id)
+        try? FileManager.default.removeItem(at: Self.croppedURL(for: id))
+        try? FileManager.default.removeItem(at: Self.originalURL(for: id))
+
+        var bag = (defaults.stringArray(forKey: Self.bagKey) ?? []).filter { $0 != id }
+        defaults.set(bag, forKey: Self.bagKey)
+        var recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter { $0 != id }
+        defaults.set(recent, forKey: Self.recentKey)
+
+        if wallpaperIDs.isEmpty {
+            removeAll()
+            return
+        }
+
+        if activeWallpaperID == id {
+            let nextID = drawNextRandomID() ?? wallpaperIDs[0]
+            saveIDs()
+            activateDecodedImage(for: nextID, animated: true)
+        } else {
+            saveIDs()
+            bumpVersion()
+        }
+    }
+
+    /// 清空全部壁纸并关闭自定义背景。
     func remove() {
-        try? FileManager.default.removeItem(at: Self.croppedURL)
-        try? FileManager.default.removeItem(at: Self.originalURL)
+        removeAll()
+    }
+
+    func removeAll() {
+        for id in wallpaperIDs {
+            try? FileManager.default.removeItem(at: Self.croppedURL(for: id))
+            try? FileManager.default.removeItem(at: Self.originalURL(for: id))
+        }
+        try? FileManager.default.removeItem(at: Self.legacyCroppedURL)
+        try? FileManager.default.removeItem(at: Self.legacyOriginalURL)
+        wallpaperIDs = []
+        activeWallpaperID = nil
+        thumbnails = [:]
         image = nil
         displayImage = nil
         thumbnail = nil
         cachedOriginal = nil
-        originalLoaded = true
+        originalLoadedID = nil
         isOn = false
         defaults.set(false, forKey: BackgroundImageStore.onKey)
+        defaults.set([], forKey: Self.idsKey)
+        defaults.removeObject(forKey: Self.activeIDKey)
+        defaults.set([], forKey: Self.bagKey)
+        defaults.set([], forKey: Self.recentKey)
         syncSurfaceAlpha()
         bumpVersion()
     }
@@ -222,7 +576,6 @@ final class BackgroundImageStore {
                 try FileManager.default.moveItem(at: tmp, to: url)
             }
         } catch {
-            // 换名失败就直写，别让用户裁完了什么都没发生。
             try? data.write(to: url, options: .atomic)
         }
     }
@@ -230,20 +583,11 @@ final class BackgroundImageStore {
 
 /// 缩图与裁切。纯几何，不碰状态，方便单独对。
 enum BackgroundCropper {
-    /// 直接从图片文件数据里**按目标尺寸解码**（ImageIO）。
-    ///
-    /// **v2.9.6 新增**，专治「选了大文件要加载很久」：
-    /// 以前是 `UIImage(data:)` 把整张 48MP 照片解成位图，再在主线程
-    /// `UIGraphicsImageRenderer` 重绘到 3000——一步都不能省，主线程就卡在那儿。
-    /// `CGImageSourceCreateThumbnailAtIndex` 直接在解码阶段按目标像素出图，
-    /// 既不生成中间的全尺寸位图，也能在后台线程跑；`kCGImageSourceCreateThumbnailWithTransform`
-    /// 顺带把 EXIF 方向应用好（等于内置了一个 `upright`）。
     static func downsample(data: Data, maxSide: CGFloat) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return thumbnail(from: source, maxSide: maxSide)
     }
 
-    /// 同上，直接从磁盘文件出（缩略图用，连 `Data` 都不用整块读进来）。
     static func downsample(url: URL, maxSide: CGFloat) -> UIImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return thumbnail(from: source, maxSide: maxSide)
@@ -262,10 +606,6 @@ enum BackgroundCropper {
         return UIImage(cgImage: cg, scale: 1, orientation: .up)
     }
 
-    /// 把 `UIImage` 的方向烘进像素里。
-    ///
-    /// 相册里带 EXIF 旋转的照片，`cgImage` 是原始朝向，直接拿它算裁切框会歪 90°。
-    /// 先重绘一遍，之后所有坐标系都当正常的上下左右来算。
     static func upright(_ image: UIImage, maxSide: CGFloat = 4096) -> UIImage {
         let size = image.size
         guard size.width > 0, size.height > 0 else { return image }
@@ -282,7 +622,6 @@ enum BackgroundCropper {
         }
     }
 
-    /// 等比缩到长边不超过 `maxSide`。已经够小就原样返回，不做无谓的重绘。
     static func downscale(_ image: UIImage, maxSide: CGFloat) -> UIImage {
         let size = image.size
         let longest = max(size.width, size.height)
@@ -292,7 +631,6 @@ enum BackgroundCropper {
         let target = CGSize(width: (size.width * ratio).rounded(),
                             height: (size.height * ratio).rounded())
         let format = UIGraphicsImageRendererFormat.default()
-        // 目标尺寸已经按像素算过，别再让渲染器乘一遍屏幕倍率（3x 会变成 7200）。
         format.scale = 1
         format.opaque = true
         return UIGraphicsImageRenderer(size: target, format: format).image { _ in
@@ -300,7 +638,6 @@ enum BackgroundCropper {
         }
     }
 
-    /// 屏幕比例下「铺满」所需的基准缩放：短边对齐，多出来的部分溢出到框外。
     static func fillScale(image: UIImage, viewport: CGSize) -> CGFloat {
         guard image.size.width > 0, image.size.height > 0,
               viewport.width > 0, viewport.height > 0 else { return 1 }
@@ -308,7 +645,6 @@ enum BackgroundCropper {
                    viewport.height / image.size.height)
     }
 
-    /// 把偏移夹在「图片始终盖满视口」的范围内。
     static func clamp(_ offset: CGSize,
                       image: UIImage,
                       viewport: CGSize,
@@ -322,10 +658,15 @@ enum BackgroundCropper {
                       height: min(max(offset.height, -maxY), maxY))
     }
 
-    /// 按视口看到的画面裁一张图出来。
-    ///
-    /// `scale` 是用户双指放大的倍数（相对铺满），`offset` 是拖动量（点）。
-    /// 裁出来的像素正好对应「屏幕上看到的那一块」，所以背景铺回整屏时不用再裁。
+    /// 按屏幕宽高比居中铺满裁切，用于一次多选批量导入壁纸。
+    static func centerFillCrop(_ image: UIImage, viewport: CGSize) -> UIImage {
+        let safeViewport = (viewport.width > 1 && viewport.height > 1)
+            ? viewport
+            : CGSize(width: 390, height: 844)
+        return crop(image, viewport: safeViewport, scale: 1, offset: .zero)
+            ?? downscale(image, maxSide: 2400)
+    }
+
     static func crop(_ image: UIImage,
                      viewport: CGSize,
                      scale: CGFloat,
@@ -336,17 +677,14 @@ enum BackgroundCropper {
         let s = fillScale(image: image, viewport: viewport) * scale
         let drawnW = image.size.width * s
         let drawnH = image.size.height * s
-        // 图片左上角在视口坐标里的位置（图片中心 = 视口中心 + 偏移）。
         let originX = viewport.width / 2 + offset.width - drawnW / 2
         let originY = viewport.height / 2 + offset.height - drawnH / 2
 
-        // 视口那一块换算回图片自身的点坐标。
         let cropX = -originX / s
         let cropY = -originY / s
         let cropW = viewport.width / s
         let cropH = viewport.height / s
 
-        // 图片点 → 像素。`upright` 之后 scale 已是 1，这里仍然除一次防止意外。
         let perPoint = CGFloat(cg.width) / image.size.width
         let full = CGRect(x: 0, y: 0, width: CGFloat(cg.width), height: CGFloat(cg.height))
         let rect = CGRect(x: cropX * perPoint,

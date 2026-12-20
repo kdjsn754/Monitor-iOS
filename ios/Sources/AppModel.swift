@@ -892,6 +892,9 @@ final class AppModel {
     /// 不进任何视图的 `body`，所以不会多出一次刷新。
     private var modalActive = false
 
+    /// 供前后台切换回调判断当前是否正盖着系统相册或裁切弹窗（不在视图 body 里读）。
+    var isModalActive: Bool { modalActive }
+
     /// 浮层的开与关都由背景卡报过来。
     func setModalActive(_ value: Bool) {
         guard value != modalActive else { return }

@@ -1217,17 +1217,12 @@ private struct RouterSwitcherSheet: View {
 /// 不需要（也没法）塞进 `fullScreenCover` —— 那个 cover 现在就只干一件事：
 /// 把裁切页整屏盖上来。
 private enum BackgroundRoute: Identifiable {
-    case adjust(UUID, UIImage)
+    /// `isAddingNew == true` 表示从相册挑了新图准备加入壁纸库；`false` 表示原地调整当前壁纸。
+    case adjust(UUID, UIImage, Bool)
 
-    /// ⚠️ id 必须在**构造时**就固定下来。
-    /// 写成 `case .adjust: return UUID().uuidString` 每次读 `id` 都会变，
-    /// SwiftUI 会认为「又换了一个 item」，于是一遍遍重建覆盖层（轻则闪，
-    /// 重则停不下来）。
     var id: String {
         switch self {
-        // 每次「调整」一个新 token：`fullScreenCover(item:)` 才会整套重建裁切页，
-        // 缩放和偏移回到初始，而不是复用上一次停在某个角度的视图。
-        case .adjust(let token, _): return "adjust-" + token.uuidString
+        case .adjust(let token, _, _): return "adjust-" + token.uuidString
         }
     }
 }
@@ -1264,9 +1259,10 @@ private struct AppearanceCard: View {
     /// v2.4.13～v2.4.16 四个版本撞的就是这堵墙）。Apple 留的唯一通道就是 `PhotosPicker`：
     /// 用户在系统界面里亲手挑，系统才把图交出来。自建网格做不到这件事，索性整条路让回去。
     @State private var pickerPresented = false
-    @State private var pickerItem: PhotosPickerItem?
-    /// 正在把选中的原图读出来（iCloud 照片要等几秒）。
+    @State private var pickerItems: [PhotosPickerItem] = []
+    /// 正在把选中的原图读出来（iCloud 照片或批量导入时显示进度）。
     @State private var readingPick = false
+    @State private var readingStatusText = "正在读取原图…"
 
     private struct ThemeOption: Identifiable {
         let id: String
@@ -1291,6 +1287,9 @@ private struct AppearanceCard: View {
                 CardRule()
                 if store.isOn {
                     enabledBackgroundPanel
+                    if store.hasMultipleWallpapers {
+                        wallpaperStrip
+                    }
                     opacityRow
                 } else {
                     compactBackgroundRow
@@ -1298,7 +1297,7 @@ private struct AppearanceCard: View {
                 if readingPick {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
-                        Text("正在读取原图…")
+                        Text(readingStatusText)
                             .font(.system(size: 11))
                     }
                     .foregroundStyle(.secondary)
@@ -1313,24 +1312,35 @@ private struct AppearanceCard: View {
             }
         }
         .onChange(of: modalBusy) { _, busy in model.setModalActive(busy) }
-        .onAppear { model.setModalActive(modalBusy) }
+        .onAppear {
+            model.setModalActive(modalBusy)
+            store.loadThumbnailsIfNeeded()
+        }
+        .onChange(of: store.wallpaperIDs) { _, _ in
+            store.loadThumbnailsIfNeeded()
+        }
         .onDisappear { model.setModalActive(false) }
-        // v2.4.17：挑图交给系统选择器。「已隐藏」相簿要 Face ID 解锁后才下发，
-        // 只有这条通道能拿到（见 `pickerPresented` 的注释）。
+        // v2.4.17：挑图交给系统选择器；v4.1.6 支持一次多选最多 20 张。
         .photosPicker(isPresented: $pickerPresented,
-                      selection: $pickerItem,
+                      selection: $pickerItems,
+                      maxSelectionCount: 20,
                       matching: .images,
                       preferredItemEncoding: .current)
-        .onChange(of: pickerItem) { _, item in handlePickerItem(item) }
+        .onChange(of: pickerItems) { _, items in
+            guard !items.isEmpty else { return }
+            handlePickerItems(items)
+        }
         .fullScreenCover(item: $route) { route in
             switch route {
-            case .adjust(_, let image):
-                // 图已经在手上，直接进裁切页；取消就回设置页（系统选择器已关闭，
-                // 没法退回相册原来那一屏——这是让回原生选择器要付的代价）。
+            case .adjust(_, let image, let isAddingNew):
                 BackgroundCropView(image: image,
                                    onCancel: { self.route = nil },
                                    onUse: { cropped in
-                                       store.apply(cropped: cropped, original: image)
+                                       if isAddingNew {
+                                           store.add(cropped: cropped, original: image, activate: true)
+                                       } else {
+                                           store.replaceCurrent(cropped: cropped, original: image)
+                                       }
                                        self.route = nil
                                    })
             }
@@ -1380,7 +1390,7 @@ private struct AppearanceCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("自定义背景")
                     .font(.system(size: 15, weight: .medium))
-                Text("支持照片裁切与透明度")
+                Text("支持多选壁纸，每次打开随机切换")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -1435,7 +1445,9 @@ private struct AppearanceCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("自定义背景")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("壁纸已铺满 · 卡片透明度 \(Int((store.opacity * 100).rounded()))%")
+                    Text(store.hasMultipleWallpapers
+                         ? "共 \(store.wallpaperIDs.count) 张 · 每次打开随机切换"
+                         : "壁纸已铺满 · 卡片透明度 \(Int((store.opacity * 100).rounded()))%")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -1444,13 +1456,23 @@ private struct AppearanceCard: View {
                 }
 
                 HStack(spacing: 6) {
-                    Button {
-                        startPicking()
-                    } label: {
-                        actionLabel("更换", icon: "photo.on.rectangle",
-                                    tint: .blue, fill: Color.blue.opacity(0.14))
+                    if store.hasMultipleWallpapers {
+                        Button {
+                            store.rotateRandomlyAsync()
+                        } label: {
+                            actionLabel("随机换", icon: "shuffle",
+                                        tint: .blue, fill: Color.blue.opacity(0.14))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            startPicking()
+                        } label: {
+                            actionLabel("添加", icon: "photo.badge.plus",
+                                        tint: .blue, fill: Color.blue.opacity(0.14))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
 
                     Button {
                         openAdjuster()
@@ -1461,16 +1483,102 @@ private struct AppearanceCard: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        store.remove()
+                        store.removeAll()
                         pickError = nil
                     } label: {
-                        actionLabel("移除", icon: "trash",
+                        actionLabel(store.hasMultipleWallpapers ? "清空" : "移除", icon: "trash",
                                     tint: .secondary,
                                     fill: Color(uiColor: .secondarySystemFill))
                     }
                     .buttonStyle(.plain)
                 }
             }
+        }
+    }
+
+    /// 多壁纸横向缩略图管理条：点缩略图切换预览、右上角 × 单独移除、末尾 + 继续追加。
+    private var wallpaperStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(store.wallpaperIDs, id: \.self) { id in
+                    let isActive = store.activeWallpaperID == id
+                    ZStack(alignment: .topTrailing) {
+                        Button {
+                            store.select(id: id)
+                        } label: {
+                            ZStack(alignment: .bottomTrailing) {
+                                if let thumb = store.thumbnails[id] {
+                                    Image(uiImage: thumb)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 48, height: 78)
+                                        .clipped()
+                                } else {
+                                    Rectangle()
+                                        .fill(Color(uiColor: .secondarySystemFill))
+                                        .frame(width: 48, height: 78)
+                                        .overlay {
+                                            ProgressView().controlSize(.mini)
+                                        }
+                                }
+                                if isActive {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.white, .blue)
+                                        .padding(4)
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(
+                                        isActive ? Color.blue : Color.primary.opacity(0.18),
+                                        lineWidth: isActive ? 2 : 0.7
+                                    )
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                store.remove(id: id)
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 17, height: 17)
+                                .background(Color.black.opacity(0.58), in: Circle())
+                                .padding(3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("删除此壁纸")
+                    }
+                }
+
+                Button {
+                    startPicking()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("添加")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(.blue)
+                    .frame(width: 48, height: 78)
+                    .background(Color.blue.opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.blue.opacity(0.32),
+                                          style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("添加更多壁纸")
+            }
+            .padding(.vertical, 2)
         }
     }
 
@@ -1515,55 +1623,77 @@ private struct AppearanceCard: View {
         pickerPresented = true
     }
 
-    /// 系统选择器交回来的图：读原始数据 → 把方向烘进像素 → 盖裁切页。
-    ///
-    /// 两个细节：
-    /// ① `pickerItem` 立刻置 nil，否则同一张图再选一次时 `onChange` 不触发（值没变）；
-    /// ② 裁切页等选择器收起之后再盖上来。选择器是 sheet、裁切页是 `fullScreenCover`，
-    ///    两个 modal 抢同一个呈现槽位，同一帧内连开系统会吞掉后者。
-    private func handlePickerItem(_ item: PhotosPickerItem?) {
-        guard let item else { return }
+    /// 系统选择器交回来的图：
+    /// - 单选 1 张：后台降采样到 3000 → 盖裁切页微调 → 加入壁纸库；
+    /// - 多选多张：后台逐张降采样并按当前屏幕比例居中铺满裁切 → 批量加入壁纸库（每张仍可随时点「调整」微调）。
+    private func handlePickerItems(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
         pickError = nil
         readingPick = true
+        let total = items.count
+        readingStatusText = total == 1 ? "正在读取原图…" : "正在导入 1/\(total)…"
+
         Task { @MainActor in
-            let data = try? await item.loadTransferable(type: Data.self)
-            pickerItem = nil
-            guard let data else {
+            pickerItems = []
+
+            if total == 1, let first = items.first {
+                let data = try? await first.loadTransferable(type: Data.self)
+                guard let data else {
+                    readingPick = false
+                    pickError = "这张照片读不出来，换一张试试（iCloud 原图需要先下载）"
+                    return
+                }
+                let ready = await Task.detached(priority: .userInitiated) {
+                    BackgroundCropper.downsample(data: data, maxSide: 3000)
+                }.value
+                guard let ready else {
+                    readingPick = false
+                    pickError = "这张照片读不出来，换一张试试（iCloud 原图需要先下载）"
+                    return
+                }
                 readingPick = false
-                pickError = "这张照片读不出来，换一张试试（iCloud 原图需要先下载）"
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                route = .adjust(UUID(), ready, true)
                 return
             }
-            // **v2.9.6：改成 ImageIO 在后台按 3000 直接解码。**
-            // 以前是 `UIImage(data:)` 先把整张解出来（48MP 的照片就是几十 MB 位图），
-            // 再在主线程 `UIGraphicsImageRenderer` 重绘到 3000——选大文件时那几秒卡顿
-            // 全在这一步（用户 2026-11-15：「选了大文件背景进去要加载很久」）。
-            // ImageIO 在解码阶段就只出 3000 的图，还能放在后台线程，
-            // 顺带把 EXIF 方向应用好（`upright` 那一步也省了）。
-            let ready = await Task.detached(priority: .userInitiated) {
-                BackgroundCropper.downsample(data: data, maxSide: 3000)
-            }.value
-            guard let ready else {
-                readingPick = false
-                pickError = "这张照片读不出来，换一张试试（iCloud 原图需要先下载）"
-                return
+
+            let screenSize = UIScreen.main.bounds.size
+            var importedCount = 0
+            var failedCount = 0
+            for (index, item) in items.enumerated() {
+                readingStatusText = "正在导入 \(index + 1)/\(total)…"
+                guard let data = try? await item.loadTransferable(type: Data.self) else {
+                    failedCount += 1
+                    continue
+                }
+                let result: (UIImage, UIImage)? = await Task.detached(priority: .userInitiated) {
+                    guard let original = BackgroundCropper.downsample(data: data, maxSide: 3000) else {
+                        return nil
+                    }
+                    let cropped = BackgroundCropper.centerFillCrop(original, viewport: screenSize)
+                    return (cropped, original)
+                }.value
+                if let (cropped, original) = result {
+                    store.add(cropped: cropped, original: original, activate: importedCount == 0)
+                    importedCount += 1
+                } else {
+                    failedCount += 1
+                }
             }
             readingPick = false
-            // 等系统照片选择器那一下关闭动画收完再弹裁切页，
-            // 否则 fullScreenCover 会在「已有 present 进行中」时被系统丢掉。
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            route = .adjust(UUID(), ready)
+            if importedCount == 0 {
+                pickError = "选中的照片都读不出来，请确认 iCloud 原图已下载"
+            } else if failedCount > 0 {
+                pickError = "已导入 \(importedCount) 张壁纸，另有 \(failedCount) 张读取失败"
+            }
         }
     }
 
     // MARK: - 调整已有背景
 
-    /// 三种来源都能进裁切页：已存的原图 > 已裁的成品（老版本没有原图）。
-    ///
-    /// v2.4.17 起「挑新图」完全不经过这里：那条路是系统 `PhotosPicker` →
-    /// `handlePickerItem` → 直接设 `route`，这里只负责「调整当前这张」。
     private func openAdjuster() {
         guard let source = store.original ?? store.image else { return }
-        route = .adjust(UUID(), source)
+        route = .adjust(UUID(), source, false)
     }
 }
 
