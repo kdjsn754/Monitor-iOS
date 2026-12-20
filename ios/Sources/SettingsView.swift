@@ -1287,9 +1287,7 @@ private struct AppearanceCard: View {
                 CardRule()
                 if store.isOn {
                     enabledBackgroundPanel
-                    if store.hasMultipleWallpapers {
-                        wallpaperStrip
-                    }
+                    autoThemeRow
                     opacityRow
                 } else {
                     compactBackgroundRow
@@ -1314,10 +1312,6 @@ private struct AppearanceCard: View {
         .onChange(of: modalBusy) { _, busy in model.setModalActive(busy) }
         .onAppear {
             model.setModalActive(modalBusy)
-            store.loadThumbnailsIfNeeded()
-        }
-        .onChange(of: store.wallpaperIDs) { _, _ in
-            store.loadThumbnailsIfNeeded()
         }
         .onDisappear { model.setModalActive(false) }
         // v2.4.17：挑图交给系统选择器；v4.1.6 支持一次多选最多 20 张。
@@ -1352,6 +1346,9 @@ private struct AppearanceCard: View {
             ForEach(themeOptions) { option in
                 let selected = themeMode == option.id
                 Button {
+                    if store.autoTheme {
+                        store.setAutoTheme(false)
+                    }
                     themeMode = option.id
                 } label: {
                     Label(option.title, systemImage: option.icon)
@@ -1415,31 +1412,12 @@ private struct AppearanceCard: View {
 
     private var enabledBackgroundPanel: some View {
         HStack(alignment: .center, spacing: 12) {
-            if let thumb = store.thumbnail {
-                let aspect = thumb.size.height > 0 ? (thumb.size.width / thumb.size.height) : 0.46
-                let rawWidth = (84.0 * aspect).rounded()
-                let previewWidth = min(64, max(28, rawWidth))
-                let previewHeight = aspect > 0 ? min(84, (previewWidth / aspect).rounded()) : 84
-                Image(uiImage: thumb)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: previewWidth, height: previewHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.8)
-                    }
-                    .shadow(color: Color.black.opacity(0.16), radius: 4, y: 1)
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color(uiColor: .secondarySystemFill))
-                    Image(systemName: "photo")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(width: 42, height: 76)
+            NavigationLink {
+                WallpaperManagerView()
+            } label: {
+                currentThumbnailPreview
             }
+            .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -1457,10 +1435,26 @@ private struct AppearanceCard: View {
 
                 HStack(spacing: 6) {
                     if store.hasMultipleWallpapers {
+                        NavigationLink {
+                            WallpaperManagerView()
+                        } label: {
+                            actionLabel("壁纸库", icon: "square.grid.2x2",
+                                        tint: .blue, fill: Color.blue.opacity(0.14))
+                        }
+                        .buttonStyle(.plain)
+
                         Button {
                             store.rotateRandomlyAsync()
                         } label: {
                             actionLabel("随机换", icon: "shuffle",
+                                        tint: .blue, fill: Color.blue.opacity(0.14))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            openAdjuster()
+                        } label: {
+                            actionLabel("调整", icon: "crop",
                                         tint: .blue, fill: Color.blue.opacity(0.14))
                         }
                         .buttonStyle(.plain)
@@ -1472,114 +1466,83 @@ private struct AppearanceCard: View {
                                         tint: .blue, fill: Color.blue.opacity(0.14))
                         }
                         .buttonStyle(.plain)
-                    }
 
-                    Button {
-                        openAdjuster()
-                    } label: {
-                        actionLabel("调整", icon: "crop",
-                                    tint: .blue, fill: Color.blue.opacity(0.14))
-                    }
-                    .buttonStyle(.plain)
+                        Button {
+                            openAdjuster()
+                        } label: {
+                            actionLabel("调整", icon: "crop",
+                                        tint: .blue, fill: Color.blue.opacity(0.14))
+                        }
+                        .buttonStyle(.plain)
 
-                    Button {
-                        store.removeAll()
-                        pickError = nil
-                    } label: {
-                        actionLabel(store.hasMultipleWallpapers ? "清空" : "移除", icon: "trash",
-                                    tint: .secondary,
-                                    fill: Color(uiColor: .secondarySystemFill))
+                        Button {
+                            store.removeAll()
+                            pickError = nil
+                        } label: {
+                            actionLabel("移除", icon: "trash",
+                                        tint: .secondary,
+                                        fill: Color(uiColor: .secondarySystemFill))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
     }
 
-    /// 多壁纸横向缩略图管理条：点缩略图切换预览、右上角 × 单独移除、末尾 + 继续追加。
-    private var wallpaperStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(store.wallpaperIDs, id: \.self) { id in
-                    let isActive = store.activeWallpaperID == id
-                    ZStack(alignment: .topTrailing) {
-                        Button {
-                            store.select(id: id)
-                        } label: {
-                            ZStack(alignment: .bottomTrailing) {
-                                if let thumb = store.thumbnails[id] {
-                                    Image(uiImage: thumb)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 48, height: 78)
-                                        .clipped()
-                                } else {
-                                    Rectangle()
-                                        .fill(Color(uiColor: .secondarySystemFill))
-                                        .frame(width: 48, height: 78)
-                                        .overlay {
-                                            ProgressView().controlSize(.mini)
-                                        }
-                                }
-                                if isActive {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.white, .blue)
-                                        .padding(4)
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(
-                                        isActive ? Color.blue : Color.primary.opacity(0.18),
-                                        lineWidth: isActive ? 2 : 0.7
-                                    )
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                store.remove(id: id)
-                            }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 17, height: 17)
-                                .background(Color.black.opacity(0.58), in: Circle())
-                                .padding(3)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("删除此壁纸")
-                    }
+    @ViewBuilder
+    private var currentThumbnailPreview: some View {
+        if let thumb = store.thumbnail {
+            let aspect = thumb.size.height > 0 ? (thumb.size.width / thumb.size.height) : 0.46
+            let rawWidth = (84.0 * aspect).rounded()
+            let previewWidth = min(64, max(28, rawWidth))
+            let previewHeight = aspect > 0 ? min(84, (previewWidth / aspect).rounded()) : 84
+            Image(uiImage: thumb)
+                .resizable()
+                .scaledToFill()
+                .frame(width: previewWidth, height: previewHeight)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.8)
                 }
-
-                Button {
-                    startPicking()
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 15, weight: .semibold))
-                        Text("添加")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .foregroundStyle(.blue)
-                    .frame(width: 48, height: 78)
-                    .background(Color.blue.opacity(0.10),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.blue.opacity(0.32),
-                                          style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("添加更多壁纸")
+                .shadow(color: Color.black.opacity(0.16), radius: 4, y: 1)
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemFill))
+                Image(systemName: "photo")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.tertiary)
             }
-            .padding(.vertical, 2)
+            .frame(width: 42, height: 76)
         }
+    }
+
+    /// 自动识别当前壁纸明暗并切换浅色/深色主题。
+    private var autoThemeRow: some View {
+        let detected = store.activeWallpaperID.flatMap { store.themeModes[$0] }
+        let subtitle: String = {
+            if !store.autoTheme { return "开启后将按壁纸明暗自动切换浅色/深色" }
+            if detected == "light" { return "当前壁纸偏亮，已自动使用浅色主题" }
+            if detected == "dark" { return "当前壁纸偏暗，已自动使用深色主题" }
+            return "将按当前壁纸明暗自动切换浅色/深色"
+        }()
+
+        return Toggle(isOn: Binding(
+            get: { store.autoTheme },
+            set: { store.setAutoTheme($0) }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("随壁纸自动切换主题")
+                    .font(.system(size: 14))
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .blueSwitch()
     }
 
     /// 滑块调的是**卡片 / 瓦片 / 行底的透明度**，不是壁纸（v2.4.7 用户明确）。
@@ -1694,6 +1657,386 @@ private struct AppearanceCard: View {
     private func openAdjuster() {
         guard let source = store.original ?? store.image else { return }
         route = .adjust(UUID(), source, false)
+    }
+}
+
+/// 独立壁纸库管理页（3 列竖屏网格）：支持几十张壁纸流畅浏览、点选切换、单张删除、继续多选添加、
+/// 一键随机换与清空二次确认，不再把缩略图挤在设置首页的外观卡里。
+private struct WallpaperManagerView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var store = BackgroundImageStore.shared
+    @State private var pickerPresented = false
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var route: BackgroundRoute?
+    @State private var readingPick = false
+    @State private var readingStatusText = "正在读取原图…"
+    @State private var pickError: String?
+    @State private var confirmClearAll = false
+
+    private var modalBusy: Bool { route != nil || pickerPresented || readingPick }
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: UI.cardSpacing) {
+                summaryCard
+
+                if readingPick {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.mini)
+                        Text(readingStatusText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .cardSurface(horizontal: 14, top: 10, bottom: 10)
+                }
+
+                if let pickError {
+                    Text(pickError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .cardSurface(horizontal: 14, top: 10, bottom: 10)
+                }
+
+                if store.wallpaperIDs.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.secondary)
+                        Text("还没有添加壁纸")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("点击右上角 + 可一次多选多张照片，每次打开 App 随机使用一张。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                    .cardSurface()
+                } else {
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(store.wallpaperIDs, id: \.self) { id in
+                            wallpaperCell(id: id)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, UI.pagePadding)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .themedScrollBackground()
+        .primaryButtons()
+        .navigationTitle("壁纸库")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.visible, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    pickError = nil
+                    pickerPresented = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .navBarTint()
+                .accessibilityLabel("添加壁纸")
+            }
+            if !store.wallpaperIDs.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        if store.hasMultipleWallpapers {
+                            Button {
+                                store.rotateRandomlyAsync()
+                            } label: {
+                                Label("随机换一张", systemImage: "shuffle")
+                            }
+                        }
+                        Button(role: .destructive) {
+                            confirmClearAll = true
+                        } label: {
+                            Label("清空全部壁纸", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .navBarTint()
+                }
+            }
+        }
+        .onAppear {
+            model.pushSecondarySuspend()
+            model.setModalActive(modalBusy)
+            store.loadThumbnailsIfNeeded()
+        }
+        .onChange(of: modalBusy) { _, busy in model.setModalActive(busy) }
+        .onChange(of: store.wallpaperIDs) { _, ids in
+            store.loadThumbnailsIfNeeded()
+            if ids.isEmpty {
+                dismiss()
+            }
+        }
+        .onDisappear {
+            model.setModalActive(false)
+            model.popSecondarySuspend()
+        }
+        .photosPicker(isPresented: $pickerPresented,
+                      selection: $pickerItems,
+                      maxSelectionCount: 20,
+                      matching: .images,
+                      preferredItemEncoding: .current)
+        .onChange(of: pickerItems) { _, items in
+            guard !items.isEmpty else { return }
+            handlePickerItems(items)
+        }
+        .fullScreenCover(item: $route) { route in
+            switch route {
+            case .adjust(_, let image, let isAddingNew):
+                BackgroundCropView(image: image,
+                                   onCancel: { self.route = nil },
+                                   onUse: { cropped in
+                                       if isAddingNew {
+                                           store.add(cropped: cropped, original: image, activate: true)
+                                       } else {
+                                           store.replaceCurrent(cropped: cropped, original: image)
+                                       }
+                                       self.route = nil
+                                   })
+            }
+        }
+        .overlay {
+            if confirmClearAll {
+                SheetOverlay(onDismiss: { confirmClearAll = false }) {
+                    SheetOverlayCard {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("清空全部壁纸？")
+                                .font(.system(size: 17, weight: .semibold))
+                            Text("将移除壁纸库中的全部 \(store.wallpaperIDs.count) 张壁纸并关闭自定义背景。")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        HStack(spacing: 10) {
+                            SheetOverlayButton(title: "取消") {
+                                confirmClearAll = false
+                            }
+                            SheetOverlayButton(title: "全部清空", tint: .red) {
+                                confirmClearAll = false
+                                store.removeAll()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var summaryCard: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("共 \(store.wallpaperIDs.count) 张壁纸")
+                    .font(.system(size: 15, weight: .semibold))
+                    .monospacedDigit()
+                Text(store.hasMultipleWallpapers
+                     ? "每次打开随机切换（洗牌队列防重复），点按可立即预览"
+                     : "添加多张壁纸后，每次打开将随机使用一张")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            if store.hasMultipleWallpapers {
+                Button {
+                    store.rotateRandomlyAsync()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "shuffle")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("随机换")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.blue)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(Color.blue.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
+    private func wallpaperCell(id: String) -> some View {
+        let isActive = store.activeWallpaperID == id
+        let mode = store.themeModes[id]
+
+        return ZStack(alignment: .topTrailing) {
+            Color.clear
+                .aspectRatio(9.0 / 16.0, contentMode: .fit)
+                .overlay {
+                    if let thumb = store.thumbnails[id] {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Rectangle()
+                            .fill(Color(uiColor: .secondarySystemFill))
+                            .overlay {
+                                ProgressView().controlSize(.mini)
+                            }
+                    }
+                }
+                .clipped()
+                .overlay(alignment: .bottomLeading) {
+                    HStack(spacing: 4) {
+                        if isActive {
+                            Text("当前")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.blue, in: Capsule())
+                        }
+                        if let mode {
+                            Image(systemName: mode == "light" ? "sun.max.fill" : "moon.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(mode == "light" ? Color.yellow : Color.white)
+                                .frame(width: 20, height: 20)
+                                .background(Color.black.opacity(0.48), in: Circle())
+                        }
+                    }
+                    .padding(6)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            isActive ? Color.blue : Color.primary.opacity(0.16),
+                            lineWidth: isActive ? 2.2 : 0.7
+                        )
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onTapGesture {
+                    store.select(id: id)
+                }
+                .contextMenu {
+                    if !isActive {
+                        Button {
+                            store.select(id: id)
+                        } label: {
+                            Label("设为当前壁纸", systemImage: "checkmark.circle")
+                        }
+                    }
+                    Button {
+                        if !isActive { store.select(id: id) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            if let src = store.original ?? store.image {
+                                route = .adjust(UUID(), src, false)
+                            }
+                        }
+                    } label: {
+                        Label("调整裁切", systemImage: "crop")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            store.remove(id: id)
+                        }
+                    } label: {
+                        Label("删除此壁纸", systemImage: "trash")
+                    }
+                }
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    store.remove(id: id)
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 21, height: 21)
+                    .background(Color.black.opacity(0.58), in: Circle())
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("删除此壁纸")
+        }
+    }
+
+    private func handlePickerItems(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        pickError = nil
+        readingPick = true
+        let total = items.count
+        readingStatusText = total == 1 ? "正在读取原图…" : "正在导入 1/\(total)…"
+
+        Task { @MainActor in
+            pickerItems = []
+
+            if total == 1, let first = items.first {
+                let data = try? await first.loadTransferable(type: Data.self)
+                guard let data else {
+                    readingPick = false
+                    pickError = "这张照片读不出来，换一张试试（iCloud 原图需要先下载）"
+                    return
+                }
+                let ready = await Task.detached(priority: .userInitiated) {
+                    BackgroundCropper.downsample(data: data, maxSide: 3000)
+                }.value
+                guard let ready else {
+                    readingPick = false
+                    pickError = "这张照片读不出来，换一张试试（iCloud 原图需要先下载）"
+                    return
+                }
+                readingPick = false
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                route = .adjust(UUID(), ready, true)
+                return
+            }
+
+            let screenSize = UIScreen.main.bounds.size
+            var importedCount = 0
+            var failedCount = 0
+            for (index, item) in items.enumerated() {
+                readingStatusText = "正在导入 \(index + 1)/\(total)…"
+                guard let data = try? await item.loadTransferable(type: Data.self) else {
+                    failedCount += 1
+                    continue
+                }
+                let result: (UIImage, UIImage)? = await Task.detached(priority: .userInitiated) {
+                    guard let original = BackgroundCropper.downsample(data: data, maxSide: 3000) else {
+                        return nil
+                    }
+                    let cropped = BackgroundCropper.centerFillCrop(original, viewport: screenSize)
+                    return (cropped, original)
+                }.value
+                if let (cropped, original) = result {
+                    store.add(cropped: cropped, original: original, activate: importedCount == 0)
+                    importedCount += 1
+                } else {
+                    failedCount += 1
+                }
+            }
+            readingPick = false
+            if importedCount == 0 {
+                pickError = "选中的照片都读不出来，请确认 iCloud 原图已下载"
+            } else if failedCount > 0 {
+                pickError = "已导入 \(importedCount) 张壁纸，另有 \(failedCount) 张读取失败"
+            }
+        }
     }
 }
 

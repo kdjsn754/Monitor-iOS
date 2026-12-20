@@ -37,8 +37,14 @@ final class BackgroundImageStore {
     /// 当前正在展示的壁纸 ID。
     var activeWallpaperID: String?
 
-    /// 设置页横滑管理栏使用的缩略图缓存（按 ID 索引，240px）。
+    /// 设置页/管理页使用的缩略图缓存（按 ID 索引，240px）。
     var thumbnails: [String: UIImage] = [:]
+
+    /// 每张壁纸识别出的推荐主题（`"light"` 或 `"dark"`），避免重复计算。
+    var themeModes: [String: String] = [:]
+
+    /// 是否根据当前壁纸明暗自动切换浅色/深色主题（默认开启）。
+    var autoTheme: Bool = true
 
     /// 是否已添加多张壁纸（≥ 2 张时开启每次打开随机切换）。
     var hasMultipleWallpapers: Bool { wallpaperIDs.count > 1 }
@@ -78,6 +84,9 @@ final class BackgroundImageStore {
     private static let activeIDKey = "customWallpaperActiveID"
     private static let bagKey = "customWallpaperShuffleBag"
     private static let recentKey = "customWallpaperRecentIDs"
+    private static let autoThemeKey = "customWallpaperAutoTheme"
+    private static let themeMapKey = "customWallpaperThemeMap"
+    private static let appThemeModeKey = "themeMode"
 
     /// 兼容老版本的单图文件路径（仅用于一次性无缝迁移）。
     private static var legacyCroppedURL: URL { fileURL("app-background.jpg") }
@@ -95,6 +104,14 @@ final class BackgroundImageStore {
         isOn = defaults.bool(forKey: BackgroundImageStore.onKey)
         if let saved = defaults.object(forKey: BackgroundImageStore.opacityKey) as? Double {
             opacity = min(max(saved, 0), 1)
+        }
+        if defaults.object(forKey: Self.autoThemeKey) != nil {
+            autoTheme = defaults.bool(forKey: Self.autoThemeKey)
+        } else {
+            autoTheme = true
+        }
+        if let savedMap = defaults.dictionary(forKey: Self.themeMapKey) as? [String: String] {
+            themeModes = savedMap
         }
 
         migrateLegacyIfNeeded()
@@ -117,6 +134,14 @@ final class BackgroundImageStore {
             let thumb = BackgroundCropper.downsample(url: url, maxSide: 240)
             thumbnail = thumb
             if let thumb { thumbnails[targetID] = thumb }
+            if let refImg = thumb ?? decoded {
+                let mode = themeModes[targetID] ?? BackgroundCropper.preferredThemeMode(for: refImg)
+                if themeModes[targetID] != mode {
+                    themeModes[targetID] = mode
+                    saveThemeMap()
+                }
+                applyAutoThemeIfNeeded(mode)
+            }
         }
 
         if displayImage == nil {
@@ -175,6 +200,35 @@ final class BackgroundImageStore {
     private func saveIDs() {
         defaults.set(wallpaperIDs, forKey: Self.idsKey)
         defaults.set(activeWallpaperID, forKey: Self.activeIDKey)
+    }
+
+    private func saveThemeMap() {
+        let validSet = Set(wallpaperIDs)
+        let pruned = themeModes.filter { validSet.contains($0.key) }
+        if pruned.count != themeModes.count { themeModes = pruned }
+        defaults.set(pruned, forKey: Self.themeMapKey)
+    }
+
+    /// 开关「随壁纸自动切换深浅」；打开时立刻按当前壁纸应用主题。
+    func setAutoTheme(_ enabled: Bool) {
+        autoTheme = enabled
+        defaults.set(enabled, forKey: Self.autoThemeKey)
+        guard enabled, isOn, let id = activeWallpaperID else { return }
+        if let cached = themeModes[id] {
+            applyAutoThemeIfNeeded(cached)
+        } else if let refImg = thumbnail ?? image {
+            let mode = BackgroundCropper.preferredThemeMode(for: refImg)
+            themeModes[id] = mode
+            saveThemeMap()
+            applyAutoThemeIfNeeded(mode)
+        }
+    }
+
+    private func applyAutoThemeIfNeeded(_ mode: String) {
+        guard autoTheme, isOn else { return }
+        if defaults.string(forKey: Self.appThemeModeKey) != mode {
+            defaults.set(mode, forKey: Self.appThemeModeKey)
+        }
     }
 
     // MARK: - 洗牌袋防重算法（Shuffle Bag + Anti-Repeat）
@@ -285,6 +339,7 @@ final class BackgroundImageStore {
         Task.detached(priority: .userInitiated) {
             let decoded = Self.loadDisplayImage(from: url)
             let thumb = BackgroundCropper.downsample(url: url, maxSide: 240)
+            let detectedMode = (thumb ?? decoded).map { BackgroundCropper.preferredThemeMode(for: $0) }
             await MainActor.run { [weak self] in
                 guard let self, self.rotateToken == token, let decoded else { return }
                 let applyChange = {
@@ -304,6 +359,13 @@ final class BackgroundImageStore {
                 } else {
                     applyChange()
                 }
+                if let mode = detectedMode {
+                    if self.themeModes[id] != mode {
+                        self.themeModes[id] = mode
+                        self.saveThemeMap()
+                    }
+                    self.applyAutoThemeIfNeeded(mode)
+                }
                 self.bumpVersion()
             }
         }
@@ -311,25 +373,34 @@ final class BackgroundImageStore {
 
     /// 异步补齐设置页多图横滑栏所需的 240px 缩略图。
     func loadThumbnailsIfNeeded() {
-        let missing = wallpaperIDs.filter { thumbnails[$0] == nil }
+        let missing = wallpaperIDs.filter { thumbnails[$0] == nil || themeModes[$0] == nil }
         guard !missing.isEmpty else { return }
         Task.detached(priority: .utility) {
-            var loaded: [String: UIImage] = [:]
+            var loadedThumbs: [String: UIImage] = [:]
+            var loadedModes: [String: String] = [:]
             for id in missing {
                 if let img = BackgroundCropper.downsample(url: Self.croppedURL(for: id), maxSide: 240) {
-                    loaded[id] = img
+                    loadedThumbs[id] = img
+                    loadedModes[id] = BackgroundCropper.preferredThemeMode(for: img)
                 }
             }
-            guard !loaded.isEmpty else { return }
-            let batch = loaded
+            guard !loadedThumbs.isEmpty else { return }
+            let thumbsBatch = loadedThumbs
+            let modesBatch = loadedModes
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                for (id, img) in batch where self.wallpaperIDs.contains(id) {
+                var mapChanged = false
+                for (id, img) in thumbsBatch where self.wallpaperIDs.contains(id) {
                     self.thumbnails[id] = img
                     if id == self.activeWallpaperID, self.thumbnail == nil {
                         self.thumbnail = img
                     }
+                    if let m = modesBatch[id], self.themeModes[id] != m {
+                        self.themeModes[id] = m
+                        mapChanged = true
+                    }
                 }
+                if mapChanged { self.saveThemeMap() }
             }
         }
     }
@@ -352,9 +423,11 @@ final class BackgroundImageStore {
         let ready = BackgroundCropper.downscale(cropped, maxSide: Self.screenMaxPixelSide)
         let prepared = ready.preparingForDisplay() ?? ready
         let thumb = BackgroundCropper.downscale(ready, maxSide: 240)
+        let detectedMode = BackgroundCropper.preferredThemeMode(for: thumb)
 
         wallpaperIDs.append(id)
         thumbnails[id] = thumb
+        themeModes[id] = detectedMode
 
         let croppedTarget = Self.croppedURL(for: id)
         let originalTarget = Self.originalURL(for: id)
@@ -394,6 +467,10 @@ final class BackgroundImageStore {
             defaults.set(opacity, forKey: BackgroundImageStore.opacityKey)
         }
         saveIDs()
+        saveThemeMap()
+        if activeWallpaperID == id {
+            applyAutoThemeIfNeeded(detectedMode)
+        }
         syncSurfaceAlpha()
         bumpVersion()
         return id
@@ -408,11 +485,13 @@ final class BackgroundImageStore {
         let ready = BackgroundCropper.downscale(cropped, maxSide: Self.screenMaxPixelSide)
         let prepared = ready.preparingForDisplay() ?? ready
         let thumb = BackgroundCropper.downscale(ready, maxSide: 240)
+        let detectedMode = BackgroundCropper.preferredThemeMode(for: thumb)
 
         image = prepared
         displayImage = prepared
         thumbnail = thumb
         thumbnails[id] = thumb
+        themeModes[id] = detectedMode
 
         let croppedTarget = Self.croppedURL(for: id)
         let originalTarget = Self.originalURL(for: id)
@@ -436,6 +515,8 @@ final class BackgroundImageStore {
             opacity = 0.6
             defaults.set(opacity, forKey: BackgroundImageStore.opacityKey)
         }
+        saveThemeMap()
+        applyAutoThemeIfNeeded(detectedMode)
         syncSurfaceAlpha()
         bumpVersion()
     }
@@ -445,6 +526,8 @@ final class BackgroundImageStore {
         guard let idx = wallpaperIDs.firstIndex(of: id) else { return }
         wallpaperIDs.remove(at: idx)
         thumbnails.removeValue(forKey: id)
+        themeModes.removeValue(forKey: id)
+        saveThemeMap()
         try? FileManager.default.removeItem(at: Self.croppedURL(for: id))
         try? FileManager.default.removeItem(at: Self.originalURL(for: id))
 
@@ -483,6 +566,7 @@ final class BackgroundImageStore {
         wallpaperIDs = []
         activeWallpaperID = nil
         thumbnails = [:]
+        themeModes = [:]
         image = nil
         displayImage = nil
         thumbnail = nil
@@ -494,6 +578,9 @@ final class BackgroundImageStore {
         defaults.removeObject(forKey: Self.activeIDKey)
         defaults.set([], forKey: Self.bagKey)
         defaults.set([], forKey: Self.recentKey)
+        defaults.removeObject(forKey: Self.themeMapKey)
+        saveThemeMap()
+        applyAutoThemeIfNeeded(detectedMode)
         syncSurfaceAlpha()
         bumpVersion()
     }
@@ -665,6 +752,53 @@ enum BackgroundCropper {
             : CGSize(width: 390, height: 844)
         return crop(image, viewport: safeViewport, scale: 1, offset: .zero)
             ?? downscale(image, maxSide: 2400)
+    }
+
+    /// 根据壁纸感知亮度自动判断适合的界面主题：
+    /// 亮壁纸（平均感知亮度 ≥ 0.55）→ `"light"`（深色文字更清晰）；
+    /// 暗壁纸（平均感知亮度 < 0.55）→ `"dark"`（浅色文字更清晰）。
+    static func preferredThemeMode(for image: UIImage) -> String {
+        guard let cg = image.cgImage else { return "dark" }
+        let width = 32
+        let height = 48
+        let bytesPerPixel = 4
+        let bytesPerRow = width * bytesPerPixel
+        var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return "dark"
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var weightedSum: Double = 0
+        var totalWeight: Double = 0
+        for y in 0..<height {
+            // 卡片与文字主要落在屏幕中上部（10%~85%），给予稍高权重
+            let inContentBand = y >= 5 && y <= 41
+            let w: Double = inContentBand ? 1.4 : 0.8
+            let rowOffset = y * bytesPerRow
+            for x in 0..<width {
+                let idx = rowOffset + x * bytesPerPixel
+                let r = Double(pixels[idx])
+                let g = Double(pixels[idx + 1])
+                let b = Double(pixels[idx + 2])
+                let luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+                weightedSum += luma * w
+                totalWeight += w
+            }
+        }
+        guard totalWeight > 0 else { return "dark" }
+        let averageLuma = weightedSum / totalWeight
+        return averageLuma >= 0.55 ? "light" : "dark"
     }
 
     static func crop(_ image: UIImage,
