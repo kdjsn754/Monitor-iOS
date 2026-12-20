@@ -28,7 +28,10 @@ final class BackgroundImageStore {
     /// 大卡片外框淡出系数：全透明时卡片边框隐身，避免贴字画框（按钮轮廓仍由 surfaceOutlineAlpha 保持）。
     var cardBorderFade: Double = 1
 
-    /// 当前激活壁纸的 240px 缩略图。
+    /// 缩略图最大边像素：适配 3x Retina 屏幕 3 列网格（每格约 360×780 px），保证点对点清晰且内存轻量。
+    private static let thumbnailMaxSide: CGFloat = 800
+
+    /// 当前激活壁纸的高清缩略图。
     var thumbnail: UIImage?
 
     /// 多壁纸库：所有已添加壁纸的有序 ID 列表。
@@ -131,7 +134,7 @@ final class BackgroundImageStore {
             let decoded = Self.loadDisplayImage(from: url)
             displayImage = decoded
             image = decoded
-            let thumb = BackgroundCropper.downsample(url: url, maxSide: 240)
+            let thumb = BackgroundCropper.downsample(url: url, maxSide: Self.thumbnailMaxSide)
             thumbnail = thumb
             if let thumb { thumbnails[targetID] = thumb }
             if let refImg = thumb ?? decoded {
@@ -338,7 +341,7 @@ final class BackgroundImageStore {
         let url = Self.croppedURL(for: id)
         Task.detached(priority: .userInitiated) {
             let decoded = Self.loadDisplayImage(from: url)
-            let thumb = BackgroundCropper.downsample(url: url, maxSide: 240)
+            let thumb = BackgroundCropper.downsample(url: url, maxSide: Self.thumbnailMaxSide)
             let detectedMode = (thumb ?? decoded).map { BackgroundCropper.preferredThemeMode(for: $0) }
             await MainActor.run { [weak self] in
                 guard let self, self.rotateToken == token, let decoded else { return }
@@ -379,7 +382,7 @@ final class BackgroundImageStore {
             var loadedThumbs: [String: UIImage] = [:]
             var loadedModes: [String: String] = [:]
             for id in missing {
-                if let img = BackgroundCropper.downsample(url: Self.croppedURL(for: id), maxSide: 240) {
+                if let img = BackgroundCropper.downsample(url: Self.croppedURL(for: id), maxSide: Self.thumbnailMaxSide) {
                     loadedThumbs[id] = img
                     loadedModes[id] = BackgroundCropper.preferredThemeMode(for: img)
                 }
@@ -422,7 +425,7 @@ final class BackgroundImageStore {
         let id = UUID().uuidString
         let ready = BackgroundCropper.downscale(cropped, maxSide: Self.screenMaxPixelSide)
         let prepared = ready.preparingForDisplay() ?? ready
-        let thumb = BackgroundCropper.downscale(ready, maxSide: 240)
+        let thumb = BackgroundCropper.downscale(ready, maxSide: Self.thumbnailMaxSide)
         let detectedMode = BackgroundCropper.preferredThemeMode(for: thumb)
 
         wallpaperIDs.append(id)
@@ -484,7 +487,7 @@ final class BackgroundImageStore {
         }
         let ready = BackgroundCropper.downscale(cropped, maxSide: Self.screenMaxPixelSide)
         let prepared = ready.preparingForDisplay() ?? ready
-        let thumb = BackgroundCropper.downscale(ready, maxSide: 240)
+        let thumb = BackgroundCropper.downscale(ready, maxSide: Self.thumbnailMaxSide)
         let detectedMode = BackgroundCropper.preferredThemeMode(for: thumb)
 
         image = prepared

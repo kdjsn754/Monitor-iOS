@@ -1878,13 +1878,19 @@ private struct WallpaperManagerView: View {
         .cardSurface()
     }
 
+    private var screenAspectRatio: CGFloat {
+        let size = UIScreen.main.bounds.size
+        guard size.width > 0, size.height > 0 else { return 9.0 / 19.5 }
+        return min(size.width, size.height) / max(size.width, size.height)
+    }
+
     private func wallpaperCell(id: String) -> some View {
         let isActive = store.activeWallpaperID == id
         let mode = store.themeModes[id]
 
         return ZStack(alignment: .topTrailing) {
             Color.clear
-                .aspectRatio(9.0 / 16.0, contentMode: .fit)
+                .aspectRatio(screenAspectRatio, contentMode: .fit)
                 .overlay {
                     if let thumb = store.thumbnails[id] {
                         Image(uiImage: thumb)
