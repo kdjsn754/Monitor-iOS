@@ -531,9 +531,9 @@ final class BackgroundImageStore {
         try? FileManager.default.removeItem(at: Self.croppedURL(for: id))
         try? FileManager.default.removeItem(at: Self.originalURL(for: id))
 
-        var bag = (defaults.stringArray(forKey: Self.bagKey) ?? []).filter { $0 != id }
+        let bag = (defaults.stringArray(forKey: Self.bagKey) ?? []).filter { $0 != id }
         defaults.set(bag, forKey: Self.bagKey)
-        var recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter { $0 != id }
+        let recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter { $0 != id }
         defaults.set(recent, forKey: Self.recentKey)
 
         if wallpaperIDs.isEmpty {
@@ -579,8 +579,6 @@ final class BackgroundImageStore {
         defaults.set([], forKey: Self.bagKey)
         defaults.set([], forKey: Self.recentKey)
         defaults.removeObject(forKey: Self.themeMapKey)
-        saveThemeMap()
-        applyAutoThemeIfNeeded(detectedMode)
         syncSurfaceAlpha()
         bumpVersion()
     }
