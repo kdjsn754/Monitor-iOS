@@ -4109,6 +4109,43 @@ private struct NetVap {
         }
     }
 
+    @ObservationIgnored private var directPanelProbeTask: Task<Void, Never>?
+
+    /// 极速直连探测控制面板 REST API（不占用 SSH 串行队列，局域网 ~15ms 即返回），
+    /// 让刚打开代理页时控制面板徽标立刻变为「可打开」，不必干等 SSH 轮询排到 `clashMetrics`。
+    func probeOpenClashPanelDirect(port: Int? = nil, secret: String? = nil) {
+        guard connected, let host = currentProfile?.host, !host.isEmpty else { return }
+        guard !ocPanelReachable else { return }
+        let targetPort = (port ?? openClash.panelPort) > 0 ? (port ?? openClash.panelPort) : 9090
+        let targetSecret = secret ?? openClash.secret
+        directPanelProbeTask?.cancel()
+        directPanelProbeTask = Task {
+            var comps = URLComponents()
+            comps.scheme = "http"
+            comps.host = host
+            comps.port = targetPort
+            comps.path = "/version"
+            guard let url = comps.url else { return }
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2.0)
+            req.httpMethod = "GET"
+            if !targetSecret.isEmpty {
+                req.setValue("Bearer \(targetSecret)", forHTTPHeaderField: "Authorization")
+            }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 2.0
+            cfg.timeoutIntervalForResource = 2.5
+            let session = URLSession(configuration: cfg)
+            defer { session.invalidateAndCancel() }
+            guard let (_, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  !Task.isCancelled else { return }
+            if openClash.running, !ocPanelReachable {
+                ocPanelReachable = true
+            }
+        }
+    }
+
     func refreshOpenClash() async {
         do {
             let sections = parseSections(try await execute(command(for: [.clashState])))
@@ -6470,6 +6507,9 @@ private struct NetVap {
         let port = Int(firstLine(sections["OCPORT"])) ?? 9090
         info.panelPort = port
         info.secret = firstLine(sections["OCSECRET"])
+        if info.running && !ocPanelReachable {
+            probeOpenClashPanelDirect(port: port, secret: info.secret)
+        }
         info.dashboards = (sections["OCDIRS"] ?? "")
             .split(separator: "\n")
             .map(String.init)

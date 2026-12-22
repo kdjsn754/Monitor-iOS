@@ -764,6 +764,11 @@ private struct ProxyPanelCard: View {
                 }
             }
         }
+        .onAppear {
+            if oc.running && !model.ocPanelReachable {
+                model.probeOpenClashPanelDirect()
+            }
+        }
     }
 
     /// 右上角那枚徽标：面板这条路现在走到哪一步。
@@ -784,10 +789,10 @@ private struct ProxyPanelCard: View {
             panelBadgeLabel("连接中", tone: .gray)
         } else if !oc.running {
             panelBadgeLabel("未运行", tone: .orange)
-        } else if !model.ocMetricsLoaded {
-            panelBadgeLabel("连接中", tone: .gray)
         } else if canOpenPanel, model.ocPanelReachable {
             panelBadgeLabel("可打开", tone: .green)
+        } else if !model.ocMetricsLoaded {
+            panelBadgeLabel("连接中", tone: .gray)
         } else {
             panelBadgeLabel("未运行", tone: .orange)
         }
