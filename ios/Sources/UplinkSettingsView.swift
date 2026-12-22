@@ -31,9 +31,9 @@ struct UplinkSettingsView: View {
 
     private var activeMode: UplinkMode? {
         switch info.uplink {
-        case .repeater: return .repeater
         case .wired: return .wired
-        case .tethering: return .cellular
+        case .repeater: return .repeater
+        case .tethering: return .tethering
         case .none: return nil
         }
     }
@@ -46,8 +46,9 @@ struct UplinkSettingsView: View {
                 .padding(.bottom, UI.pagedBarBottomPadding)
 
             TabView(selection: $mode) {
-                repeaterPage.tag(UplinkMode.repeater)
                 wiredPage.tag(UplinkMode.wired)
+                repeaterPage.tag(UplinkMode.repeater)
+                tetheringPage.tag(UplinkMode.tethering)
                 cellularPage.tag(UplinkMode.cellular)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -75,7 +76,13 @@ struct UplinkSettingsView: View {
                 .accessibilityLabel("刷新上网状态")
             }
         }
-        .onAppear(perform: seed)
+        .onAppear {
+            model.pushSecondarySuspend()
+            seed()
+        }
+        .onDisappear {
+            model.popSecondarySuspend()
+        }
         .overlay { overlays }
     }
 
@@ -105,7 +112,6 @@ struct UplinkSettingsView: View {
         return HStack(spacing: 3) {
             ForEach(UplinkMode.allCases) { item in
                 let selected = mode == item
-                let title = (item == .cellular && !rep.modemPresent) ? "热点共享" : item.title
                 Button {
                     if mode != item {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
@@ -114,10 +120,8 @@ struct UplinkSettingsView: View {
                         errorText = nil
                     }
                 } label: {
-                    HStack(spacing: 4.5) {
-                        Image(systemName: item == .cellular && !rep.modemPresent ? "personalhotspot" : item.icon)
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text(title)
+                    HStack(spacing: 4) {
+                        Text(item.title)
                             .font(.system(size: 13, weight: selected ? .semibold : .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -613,13 +617,28 @@ struct UplinkSettingsView: View {
         .cardSurface()
     }
 
-    // MARK: - 页签 3：热点共享 / 蜂窝
+    // MARK: - 页签 3：热点共享（USB 手机共享）
+
+    private var tetheringPage: some View {
+        ScrollView {
+            VStack(spacing: UI.cardSpacing) {
+                tetheringHeroCard
+                if let errorText { errorCard(errorText) }
+            }
+            .padding(.horizontal, UI.pagePadding)
+            .padding(.top, UI.pagedBodyTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    // MARK: - 页签 4：蜂窝网络（4G/5G 网卡）
 
     private var cellularPage: some View {
         ScrollView {
             VStack(spacing: UI.cardSpacing) {
-                tetheringHeroCard
-                if rep.modemPresent { modemCard }
+                cellularHeroCard
                 if let errorText { errorCard(errorText) }
             }
             .padding(.horizontal, UI.pagePadding)
@@ -764,6 +783,28 @@ struct UplinkSettingsView: View {
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+
+                    Button {
+                        Task { await refreshNow() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if refreshing {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            Text(refreshing ? "检测中…" : "重新检测")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(NetPalette.wan)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(NetPalette.wan.opacity(dark ? 0.17 : 0.11), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(refreshing || busy)
+                    .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
@@ -779,19 +820,104 @@ struct UplinkSettingsView: View {
         return usb.connected ? "\(usb.name) · 已分到地址" : "\(usb.name) · 等待手机开启共享"
     }
 
-    private var modemCard: some View {
-        CardPanel("蜂窝 Modem", icon: "antenna.radiowaves.left.and.right", trailing: "已插入") {
-            HStack(alignment: .top, spacing: 12) {
-                MetricCell(label: "Modem", value: "已插入")
-                MetricCell(label: "SIM 卡", value: "未读取")
+    private var cellularHeroCard: some View {
+        let dark = colorScheme == .dark
+        return VStack(alignment: .leading, spacing: 14) {
+            if rep.modemPresent {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(NetPalette.wan.opacity(0.14))
+                            .frame(width: 44, height: 44)
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(NetPalette.wan)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("蜂窝网络")
+                            .font(.system(size: UI.titleSize, weight: .semibold))
+                        Text("已检测到蜂窝 Modem 设备")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 6)
+                    UplinkPill(text: "已插入", tone: .accent)
+                }
+
+                CardRule()
+
+                HStack(alignment: .top, spacing: 12) {
+                    MetricCell(label: "Modem", value: "已插入")
+                    MetricCell(label: "SIM 卡", value: "未读取")
+                }
+
+                Text("SIM 卡、APN 与频段信息需由支持蜂窝模块的路由器固件上报。")
+                    .font(UI.label())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    Task { await refreshNow() }
+                } label: {
+                    actionChipLabel(refreshing ? "正在刷新…" : "刷新状态",
+                                    icon: "arrow.clockwise",
+                                    foreground: NetPalette.wan,
+                                    fill: NetPalette.wan.opacity(dark ? 0.17 : 0.10))
+                }
+                .buttonStyle(.plain)
+                .disabled(refreshing || busy)
+            } else {
+                VStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.primary.opacity(dark ? 0.08 : 0.05))
+                            .frame(width: 56, height: 56)
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.system(size: 24, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    VStack(spacing: 4) {
+                        Text("未检测到蜂窝网卡")
+                            .font(.system(size: 15.5, weight: .semibold))
+                        Text("插入兼容的 4G / 5G USB 上网卡或启用内置蜂窝模块后，将在此自动识别并显示状态。")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Button {
+                        Task { await refreshNow() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if refreshing {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            Text(refreshing ? "检测中…" : "重新检测")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(NetPalette.wan)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(NetPalette.wan.opacity(dark ? 0.17 : 0.11), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(refreshing || busy)
+                    .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
             }
-            .padding(.vertical, UI.rowPadding)
-            Text("SIM 卡、APN、频段这些要固件支持 Modem 才读得到，这台按官方接口取不到就不编。")
-                .font(UI.label())
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 6)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
     }
 
     // MARK: - 浮层确认

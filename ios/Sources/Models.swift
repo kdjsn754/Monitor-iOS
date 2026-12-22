@@ -471,24 +471,27 @@ struct NetworkInfo: Equatable {
 /// 官方网页端也是同样的三块（`www/i18n/gl-sdk4-ui-internet.zh-cn.json` 的
 /// `repeater` / `cable` / `modem` 三组）。
 enum UplinkMode: String, CaseIterable, Identifiable {
-    case repeater
     case wired
+    case repeater
+    case tethering
     case cellular
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .repeater: return "中继"
         case .wired: return "以太网"
-        case .cellular: return "蜂窝网络"
+        case .repeater: return "中继"
+        case .tethering: return "热点共享"
+        case .cellular: return "蜂窝"
         }
     }
 
     var icon: String {
         switch self {
-        case .repeater: return "wifi"
         case .wired: return "cable.connector"
+        case .repeater: return "wifi"
+        case .tethering: return "personalhotspot"
         case .cellular: return "antenna.radiowaves.left.and.right"
         }
     }
