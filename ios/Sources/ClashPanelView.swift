@@ -1,11 +1,13 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 原生 Clash / Mihomo 控制面板（v3.9.9）
+// MARK: - 原生 Clash / Mihomo 控制面板（v4.2.5 彻底重构）
 
-/// 代理控制面板主视图：直连路由器 Clash / Mihomo External Controller REST API，
-/// 原生实现策略组选节点、整组/单节点测速、模式切换、活跃连接管理与分流规则查询，
-/// 彻底摆脱内置浏览器加载慢与白屏问题。
+/// 代理控制面板主视图：
+/// - 顶栏固定三段浮游胶囊 + `TabView(.page)` 左右手势丝滑切换「代理 ↔ 连接 ↔ 规则」；
+/// - 代理页采用统一的策略组列表大卡（零行内测速按钮，彻底杜绝误触测速），点行 push 进入全屏节点二级页；
+/// - 节点二级页右上角提供明确的「测速 / 停止」按钮，内置搜索、按延迟排序、隐藏超时与清爽单列节点列表；
+/// - 连接页与规则页均收口为「精简筛选栏 + 统一大列表卡」，在全透明壁纸下依然清晰利落。
 struct ClashPanelView: View {
     @Environment(AppModel.self) private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
@@ -35,8 +37,6 @@ struct ClashPanelView: View {
 
     @Namespace private var tabNS
 
-    @AppStorage("clashGroupTwoColumns") private var twoColumns = true
-
     @State private var activeTab: PanelTab = .proxies
     @State private var loading = false
     @State private var loaded = false
@@ -44,11 +44,9 @@ struct ClashPanelView: View {
 
     @State private var groups: [ClashProxyGroup] = []
     @State private var nodesByName: [String: ClashProxyNode] = [:]
-    @State private var expandedGroups: Set<String> = []
-    @State private var activeGroupSheet: ClashProxyGroupSheetTarget?
-    @State private var nodeSheetSearch = ""
-    @State private var nodeSortByDelay = false
-    @State private var hideTimeoutNodes = false
+    @State private var groupSearch = ""
+    @State private var selectedGroupName: String?
+
     @State private var testingGroups: Set<String> = []
     @State private var testingNodes: Set<String> = []
     @State private var delayTestSession: DelayTestSession?
@@ -75,17 +73,13 @@ struct ClashPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: UI.cardSpacing) {
+            VStack(spacing: 10) {
                 tabBar
 
                 if let err = errorText, !err.isEmpty {
                     ErrorBanner(text: err) {
                         errorText = nil
                     }
-                }
-
-                if activeTab == .proxies, let session = delayTestSession {
-                    delayTestInlineBar(session)
                 }
             }
             .padding(.horizontal, UI.pagePadding)
@@ -137,19 +131,6 @@ struct ClashPanelView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
-            if activeTab == .proxies {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            twoColumns.toggle()
-                        }
-                    } label: {
-                        Image(systemName: twoColumns ? "rectangle.grid.1x2" : "square.grid.2x2")
-                    }
-                    .navBarTint()
-                    .accessibilityLabel(twoColumns ? "切换为单列布局" : "切换为双列布局")
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     guard !loading else { return }
@@ -169,18 +150,27 @@ struct ClashPanelView: View {
                 .accessibilityLabel("刷新控制面板")
             }
         }
-        .sheet(item: $activeGroupSheet) { target in
-            if let group = groups.first(where: { $0.name == target.name }) {
-                groupNodePickerSheet(group)
-                    // 保留系统默认 Liquid Glass（不覆写 presentationBackground），
-                    // 展开档控制在 0.85 避免触发 iOS 26 全屏 sheet 自动降级为不透明底。
-                    .presentationDetents([.medium, .fraction(0.85)])
-                    .presentationDragIndicator(.visible)
-            }
-        }
-        .onChange(of: activeGroupSheet) { _, newValue in
-            if newValue != nil {
-                nodeSheetSearch = ""
+        .navigationDestination(item: $selectedGroupName) { groupName in
+            if let group = groups.first(where: { $0.name == groupName }) {
+                ClashGroupDetailView(
+                    group: group,
+                    nodesByName: nodesByName,
+                    isTestingGroup: testingGroups.contains(group.name),
+                    testingNodes: testingNodes,
+                    delaySession: (delayTestSession?.groupName == group.name) ? delayTestSession : nil,
+                    onSelectNode: { node in
+                        await selectNode(group: group.name, node: node)
+                    },
+                    onStartTest: {
+                        startGroupDelayTest(group)
+                    },
+                    onCancelTest: {
+                        cancelDelayTest()
+                    },
+                    onTestSingleNode: { node in
+                        await testSingleNodeDelay(node)
+                    }
+                )
             }
         }
         .onAppear {
@@ -243,48 +233,61 @@ struct ClashPanelView: View {
     // MARK: - 顶部三段浮游胶囊
 
     private var tabBar: some View {
-        let trackFill = Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)
-        let activeFill = colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.88)
-        let activeBorder = Color.white.opacity(colorScheme == .dark ? 0.14 : 0.72)
+        let store = BackgroundImageStore.shared
+        let fillAlpha = store.surfaceFillAlpha
+        let dark = colorScheme == .dark
+        let trayColor = dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.055)
+        let activeFill = dark
+            ? Color.blue.opacity(0.26)
+            : Color.white.opacity(max(0.28, fillAlpha))
 
-        return HStack(spacing: 4) {
-            ForEach(PanelTab.allCases) { tab in
-                let isSelected = (activeTab == tab)
-                let badgeCount: String = {
-                    switch tab {
-                    case .proxies: return groups.isEmpty ? "" : "\(groups.count)"
-                    case .connections: return connections.isEmpty ? "" : "\(connections.count)"
-                    case .rules: return rules.isEmpty ? "" : "\(rules.count)"
+        return HStack(spacing: 3) {
+            ForEach(PanelTab.allCases) { item in
+                let on = item == activeTab
+                let countBadge: Int = {
+                    switch item {
+                    case .proxies: return groups.count
+                    case .connections: return connections.count
+                    case .rules: return rulesLoaded ? rules.count : 0
                     }
                 }()
+
                 Button {
-                    guard activeTab != tab else { return }
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        activeTab = tab
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(tab.title)
-                            .font(.system(size: 13.5, weight: .medium))
-                        if !badgeCount.isEmpty {
-                            Text(badgeCount)
-                                .font(.system(size: 11, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(isSelected ? Color.blue : Color.secondary)
+                    if activeTab != item {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            activeTab = item
                         }
                     }
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(item.title)
+                            .font(.system(size: 13.5, weight: on ? .semibold : .medium))
+                            .foregroundStyle(on ? Color.primary : Color.secondary)
+                        if countBadge > 0 {
+                            Text(countBadge > 999 ? "999+" : "\(countBadge)")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(on ? Color.blue : Color.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    (on ? Color.blue : Color.secondary).opacity(0.12),
+                                    in: Capsule()
+                                )
+                        }
+                    }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .frame(height: 36)
                     .background {
-                        if isSelected {
+                        if on {
                             Capsule()
                                 .fill(activeFill)
                                 .overlay {
-                                    Capsule().strokeBorder(activeBorder, lineWidth: 0.6)
+                                    Capsule()
+                                        .strokeBorder(dark ? Color.blue.opacity(0.32) : Color.black.opacity(0.06),
+                                                      lineWidth: 0.6)
                                 }
-                                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.06),
-                                        radius: 6, y: 2)
+                                .shadow(color: Color.black.opacity(dark ? 0.18 : 0.05), radius: 3, y: 1)
                                 .matchedGeometryEffect(id: "clashTab", in: tabNS)
                         }
                     }
@@ -293,11 +296,19 @@ struct ClashPanelView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .background { Capsule().fill(trackFill) }
+        .padding(3)
+        .background(trayColor, in: Capsule())
     }
 
-    // MARK: - Tab 1：代理策略组与节点
+    // MARK: - Tab 1：代理策略组（统一列表大卡，零行内测速误触）
+
+    private var filteredGroups: [ClashProxyGroup] {
+        let kw = groupSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !kw.isEmpty else { return groups }
+        return groups.filter {
+            $0.name.lowercased().contains(kw) || $0.now.lowercased().contains(kw)
+        }
+    }
 
     @ViewBuilder
     private var proxiesContent: some View {
@@ -306,603 +317,96 @@ struct ClashPanelView: View {
         } else if groups.isEmpty {
             emptyCard(icon: "square.stack.3d.up.slash",
                       title: "未读取到策略组",
-                      subtitle: "请确认 OpenClash 正在运行且控制面板端口可达，然后点击右上角刷新。")
-        } else if twoColumns {
-            let cols = [
-                GridItem(.flexible(), spacing: 10),
-                GridItem(.flexible(), spacing: 10)
-            ]
-            LazyVGrid(columns: cols, spacing: 10) {
-                ForEach(groups) { group in
-                    proxyGroupGridTile(group)
-                }
-            }
+                      subtitle: "请确认 OpenClash 正在运行且控制面板端口可达，然后点右上角刷新。")
         } else {
-            LazyVStack(spacing: UI.cardSpacing) {
-                ForEach(groups) { group in
-                    proxyGroupCard(group)
+            if groups.count > 6 {
+                ClashSearchField(text: $groupSearch, placeholder: "搜索策略组或当前节点")
+                    .cardSurface(horizontal: 12, top: 8, bottom: 8)
+            }
+
+            let list = filteredGroups
+            if list.isEmpty {
+                emptyCard(icon: "magnifyingglass",
+                          title: "没有匹配的策略组",
+                          subtitle: "换个关键词试试。")
+            } else {
+                CardPanel("策略组", icon: "square.stack.3d.up", trailing: "\(list.count) 组") {
+                    ForEach(Array(list.enumerated()), id: \.element.id) { index, group in
+                        if index > 0 { CardRule() }
+                        proxyGroupRow(group)
+                    }
                 }
             }
         }
     }
 
-    private func proxyGroupGridTile(_ group: ClashProxyGroup) -> some View {
-        let isTesting = testingGroups.contains(group.name)
+    /// 策略组单行：左侧组名+中文类型+当前节点，右侧纯展示延迟与箭头（不放测速按钮，彻底零误触）。
+    private func proxyGroupRow(_ group: ClashProxyGroup) -> some View {
         let delay = resolvedDelay(for: group.now)
-        let alive = aliveCount(for: group)
-        let pillFill = delay != nil && (delay ?? 0) > 0
-            ? delayColor(delay ?? 0).opacity(colorScheme == .dark ? 0.18 : 0.11)
-            : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)
-
-        return VStack(alignment: .leading, spacing: 7) {
-            Text(group.name)
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(Color.primary)
-                .lineLimit(1)
-
-            Text("\(group.type.uppercased()) · \(alive)/\(group.all.count)")
-                .font(.system(size: 10.5, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(Color.secondary)
-                .lineLimit(1)
-
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.right.circle")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.secondary)
-
-                Text(group.now.isEmpty ? "未选择" : group.now)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 2)
-
-                Button {
-                    guard !isTesting else { return }
-                    startGroupDelayTest(group)
-                } label: {
-                    Group {
-                        if isTesting {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(.blue)
-                        } else if let delay, delay > 0 {
-                            Text("\(delay)")
-                                .font(.system(size: 11, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(delayColor(delay))
-                        } else {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(Color.secondary)
-                        }
-                    }
-                    .frame(minWidth: 34, minHeight: 22)
-                    .padding(.horizontal, 6)
-                    .background { Capsule().fill(pillFill) }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("测速 \(group.name)")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface(horizontal: 13, top: 12, bottom: 12)
-        .contentShape(RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous))
-        .onTapGesture {
-            activeGroupSheet = ClashProxyGroupSheetTarget(name: group.name)
-        }
-    }
-
-    private func filteredSheetNodes(for group: ClashProxyGroup) -> [String] {
-        let kw = nodeSheetSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var list = group.all.filter { name in
-            if !kw.isEmpty && !name.lowercased().contains(kw) {
-                return false
-            }
-            if hideTimeoutNodes, name != group.now {
-                if let d = resolvedDelay(for: name), d <= 0 {
-                    return false
-                }
-            }
-            return true
-        }
-        if nodeSortByDelay {
-            list.sort { a, b in
-                let da = resolvedDelay(for: a)
-                let db = resolvedDelay(for: b)
-                let rankA: Int = {
-                    guard let d = da else { return 1_000_000 }
-                    return d > 0 ? d : 2_000_000
-                }()
-                let rankB: Int = {
-                    guard let d = db else { return 1_000_000 }
-                    return d > 0 ? d : 2_000_000
-                }()
-                if rankA != rankB { return rankA < rankB }
-                return a.localizedStandardCompare(b) == .orderedAscending
-            }
-        }
-        return list
-    }
-
-    private func groupNodePickerSheet(_ group: ClashProxyGroup) -> some View {
         let isTesting = testingGroups.contains(group.name)
-        let activeSession = (delayTestSession?.groupName == group.name) ? delayTestSession : nil
-        let visibleNodes = filteredSheetNodes(for: group)
-        let columns = [
-            GridItem(.flexible(), spacing: 8),
-            GridItem(.flexible(), spacing: 8)
-        ]
-
-        return NavigationStack {
-            ScrollView {
-                VStack(spacing: 10) {
-                    if group.all.count > 6 {
-                        searchField(text: $nodeSheetSearch, placeholder: "搜索节点名称")
-                    }
-
-                    HStack(spacing: 8) {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                nodeSortByDelay.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.up.arrow.down")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(nodeSortByDelay ? "按延迟排序" : "默认排序")
-                                    .font(.system(size: 12, weight: .medium))
-                            }
-                            .foregroundStyle(nodeSortByDelay ? Color.blue : Color.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background {
-                                Capsule().fill(
-                                    (nodeSortByDelay ? Color.blue : Color.primary)
-                                        .opacity(colorScheme == .dark ? 0.16 : 0.08)
-                                )
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                hideTimeoutNodes.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: hideTimeoutNodes ? "eye.slash.fill" : "eye")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text("隐藏超时")
-                                    .font(.system(size: 12, weight: .medium))
-                            }
-                            .foregroundStyle(hideTimeoutNodes ? Color.blue : Color.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background {
-                                Capsule().fill(
-                                    (hideTimeoutNodes ? Color.blue : Color.primary)
-                                        .opacity(colorScheme == .dark ? 0.16 : 0.08)
-                                )
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        Spacer(minLength: 4)
-
-                        Text("\(visibleNodes.count)/\(group.all.count)")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-
-                    if let session = activeSession {
-                        let total = max(session.totalCount, 1)
-                        let completed = min(session.completedCount, total)
-                        HStack(spacing: 8) {
-                            ProgressView(value: Double(completed), total: Double(total))
-                                .tint(.blue)
-                            Text("\(completed)/\(total)")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            if !session.finished {
-                                Button("取消") {
-                                    cancelDelayTest()
-                                }
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.red)
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .background {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
-                        }
-                    }
-
-                    if visibleNodes.isEmpty {
-                        emptyCard(icon: "magnifyingglass",
-                                  title: "没有匹配的节点",
-                                  subtitle: "尝试清空搜索词或关闭「隐藏超时」。")
-                    } else {
-                        LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(visibleNodes, id: \.self) { nodeName in
-                                proxyNodeTile(group: group, nodeName: nodeName)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, UI.pagePadding)
-                .padding(.top, 10)
-                .padding(.bottom, UI.pageBottomPadding)
-            }
-            .scrollIndicators(.hidden)
-            .navigationTitle(group.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        if isTesting {
-                            cancelDelayTest()
-                        } else {
-                            startGroupDelayTest(group)
-                        }
-                    } label: {
-                        if isTesting {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "bolt.fill")
-                        }
-                    }
-                    .navBarTint()
-                    .accessibilityLabel(isTesting ? "取消测速" : "测速 \(group.name)")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") {
-                        activeGroupSheet = nil
-                    }
-                    .navBarTint()
-                }
-            }
-        }
-    }
-
-    private func proxyGroupCard(_ group: ClashProxyGroup) -> some View {
-        let isExpanded = expandedGroups.contains(group.name)
-        let isTesting = testingGroups.contains(group.name)
-        let selectedDelay = resolvedDelay(for: group.now)
-        let visibleNodes = group.all
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        if expandedGroups.contains(group.name) {
-                            expandedGroups.remove(group.name)
-                        } else {
-                            expandedGroups.insert(group.name)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(group.name)
-                                    .font(.system(size: 15.5, weight: .semibold))
-                                    .foregroundStyle(Color.primary)
-                                    .lineLimit(1)
-                                Text(group.typeLabel)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(Color.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background {
-                                        Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.06))
-                                    }
-                            }
-                            HStack(spacing: 6) {
-                                Text(group.now.isEmpty ? "未选择" : group.now)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Color.blue)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                if let delay = selectedDelay {
-                                    Text(delayLabel(delay))
-                                        .font(.system(size: 11, weight: .medium))
-                                        .monospacedDigit()
-                                        .foregroundStyle(delayColor(delay))
-                                }
-                                Text("· \(group.all.count) 项")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Color.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                        Spacer(minLength: 4)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    guard !isTesting else { return }
-                    startGroupDelayTest(group)
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(Color.blue.opacity(colorScheme == .dark ? 0.18 : 0.11))
-                        if isTesting {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(.blue)
-                        } else {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(Color.blue)
-                        }
-                    }
-                    .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("测速 \(group.name)")
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        if expandedGroups.contains(group.name) {
-                            expandedGroups.remove(group.name)
-                        } else {
-                            expandedGroups.insert(group.name)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                        .frame(width: 24, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-
-            if isExpanded {
-                CardRule()
-
-                let columns = [
-                    GridItem(.flexible(), spacing: 8),
-                    GridItem(.flexible(), spacing: 8)
-                ]
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(visibleNodes, id: \.self) { nodeName in
-                        proxyNodeTile(group: group, nodeName: nodeName)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
-    }
-
-    private func proxyNodeTile(group: ClashProxyGroup, nodeName: String) -> some View {
-        let isSelected = (group.now == nodeName)
-        let node = nodesByName[nodeName]
-        let delay = delayValue(for: nodeName)
-        let isTesting = testingNodes.contains(nodeName)
-        let baseFill = isSelected
-            ? Color.blue.opacity(colorScheme == .dark ? 0.22 : 0.12)
-            : Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04)
-        let borderCol = isSelected
-            ? Color.blue.opacity(colorScheme == .dark ? 0.65 : 0.45)
-            : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07)
 
         return Button {
-            if group.isSelectable {
-                Task { await selectNode(group: group.name, node: nodeName) }
-            } else {
-                Task { await testSingleNodeDelay(nodeName) }
-            }
+            selectedGroupName = group.name
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top, spacing: 4) {
-                    Text(nodeName)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? Color.blue : Color.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 2)
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.blue)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(group.name)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        Text(group.typeLabel)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06),
+                                        in: Capsule())
+                    }
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(group.now.isEmpty ? Color.secondary.opacity(0.4) : Color.blue)
+                            .frame(width: 5.5, height: 5.5)
+                        Text(group.now.isEmpty ? "未选择" : group.now)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(group.now.isEmpty ? Color.secondary : Color.blue)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(spacing: 4) {
-                    Text(node?.shortType ?? "节点")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Color.secondary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 2)
-
+                HStack(spacing: 6) {
                     if isTesting {
                         ProgressView()
                             .controlSize(.mini)
+                            .tint(.blue)
                     } else if let delay {
-                        Text(delayLabel(delay))
-                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(ClashDelayStyle.label(delay))
+                            .font(.system(size: 12, weight: .semibold))
                             .monospacedDigit()
-                            .foregroundStyle(delayColor(delay))
+                            .foregroundStyle(ClashDelayStyle.color(delay))
                     } else {
-                        Text("—")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Color(.tertiaryLabel))
+                        Text("\(group.all.count) 项")
+                            .font(.system(size: 11.5))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 58, alignment: .topLeading)
-            .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(baseFill)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(borderCol, lineWidth: isSelected ? 1 : 0.6)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            if group.isSelectable && !isSelected {
-                Button {
-                    Task { await selectNode(group: group.name, node: nodeName) }
-                } label: {
-                    Label("切换到此节点", systemImage: "checkmark.circle")
-                }
-            }
-            Button {
-                Task { await testSingleNodeDelay(nodeName) }
-            } label: {
-                Label("测试此节点延迟", systemImage: "bolt")
-            }
-        }
     }
 
-    // MARK: - Tab 2：活跃连接
-
-    @ViewBuilder
-    private var connectionsContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("活跃连接")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Text("\(connections.count)")
-                        .font(.system(size: 24, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.primary)
-                }
-
-                Spacer(minLength: 8)
-
-                VStack(alignment: .trailing, spacing: 3) {
-                    HStack(spacing: 4) {
-                        Text("↓")
-                            .foregroundStyle(Color.blue)
-                        Text(formatBytes(connDownloadTotal))
-                            .foregroundStyle(Color.primary)
-                    }
-                    HStack(spacing: 4) {
-                        Text("↑")
-                            .foregroundStyle(Color.purple)
-                        Text(formatBytes(connUploadTotal))
-                            .foregroundStyle(Color.primary)
-                    }
-                }
-                .font(.system(size: 12.5, weight: .medium))
-                .monospacedDigit()
-            }
-
-            searchField(text: $connSearch, placeholder: "搜索域名、目标 IP、来源设备或策略")
-
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    ForEach(ConnSort.allCases) { item in
-                        let sel = (connSort == item)
-                        Button {
-                            connSort = item
-                        } label: {
-                            Text(item.title)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(sel ? Color.blue : Color.secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background {
-                                    if sel {
-                                        Capsule().fill(Color.blue.opacity(colorScheme == .dark ? 0.22 : 0.13))
-                                    }
-                                }
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(3)
-                .background {
-                    Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
-                }
-
-                Spacer(minLength: 6)
-
-                Button {
-                    connPaused.toggle()
-                    if !connPaused {
-                        Task { await loadConnections(silent: true) }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: connPaused ? "play.fill" : "pause.fill")
-                            .font(.system(size: 10.5))
-                        Text(connPaused ? "继续" : "暂停")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(connPaused ? Color.orange : Color.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background {
-                        Capsule().fill((connPaused ? Color.orange : Color.primary)
-                            .opacity(colorScheme == .dark ? 0.16 : 0.08))
-                    }
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    guard !connections.isEmpty else { return }
-                    confirmCloseAll = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11.5))
-                        Text("全部断开")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(connections.isEmpty ? Color.secondary : Color.red)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background {
-                        Capsule().fill((connections.isEmpty ? Color.primary : Color.red)
-                            .opacity(colorScheme == .dark ? 0.16 : 0.10))
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(connections.isEmpty)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
-
-        let list = filteredConnections
-        if list.isEmpty {
-            emptyCard(icon: "link.badge.plus",
-                      title: connections.isEmpty ? "当前没有活跃连接" : "无匹配连接",
-                      subtitle: connections.isEmpty ? "设备产生网络访问后将在此实时显示。" : "尝试更换搜索关键词。")
-        } else {
-            LazyVStack(spacing: 10) {
-                ForEach(list) { item in
-                    connectionRowCard(item)
-                }
-            }
-        }
-    }
+    // MARK: - Tab 2：活跃连接（精简控制卡 + 统一列表大卡）
 
     private var filteredConnections: [ClashConnectionItem] {
         let kw = connSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -920,197 +424,276 @@ struct ClashPanelView: View {
         }
     }
 
-    private func connectionRowCard(_ item: ClashConnectionItem) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(item.displayTarget)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                Spacer(minLength: 4)
-
-                Text(item.network.uppercased())
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Color.blue)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background {
-                        Capsule().fill(Color.blue.opacity(colorScheme == .dark ? 0.20 : 0.11))
-                    }
-
-                Button {
-                    Task { await closeConnection(id: item.id) }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.secondary)
-                        .frame(width: 22, height: 22)
-                        .background {
-                            Circle().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
-                        }
+    @ViewBuilder
+    private var connectionsContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text("\(connections.count)")
+                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                    Text("条活跃连接")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("断开此连接")
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 10) {
+                    HStack(spacing: 3) {
+                        Text("↓").foregroundStyle(.blue)
+                        Text(formatBytes(connDownloadTotal))
+                    }
+                    HStack(spacing: 3) {
+                        Text("↑").foregroundStyle(.purple)
+                        Text(formatBytes(connUploadTotal))
+                    }
+                }
+                .font(.system(size: 12, weight: .medium))
+                .monospacedDigit()
             }
 
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.blue)
-                Text(item.chainSummary)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.blue)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
+            ClashSearchField(text: $connSearch, placeholder: "搜索域名、IP、来源或策略")
 
             HStack(spacing: 8) {
-                Text("\(item.sourceIP) · \(item.ruleSummary)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 3) {
+                    ForEach(ConnSort.allCases) { item in
+                        let sel = (connSort == item)
+                        Button {
+                            connSort = item
+                        } label: {
+                            Text(item.title)
+                                .font(.system(size: 12, weight: sel ? .semibold : .medium))
+                                .foregroundStyle(sel ? Color.blue : Color.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background {
+                                    if sel {
+                                        Capsule().fill(Color.blue.opacity(colorScheme == .dark ? 0.22 : 0.13))
+                                    }
+                                }
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Capsule())
 
                 Spacer(minLength: 4)
 
-                Text("↓\(formatBytes(item.download))  ↑\(formatBytes(item.upload))")
-                    .font(.system(size: 11, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.secondary)
-                    .fixedSize()
+                Button {
+                    connPaused.toggle()
+                    if !connPaused {
+                        Task { await loadConnections(silent: true) }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: connPaused ? "play.fill" : "pause.fill")
+                            .font(.system(size: 10))
+                        Text(connPaused ? "继续" : "暂停")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(connPaused ? Color.orange : Color.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        (connPaused ? Color.orange : Color.primary)
+                            .opacity(colorScheme == .dark ? 0.16 : 0.08),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    guard !connections.isEmpty else { return }
+                    confirmCloseAll = true
+                } label: {
+                    Text("清空")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(connections.isEmpty ? Color.secondary : Color.red)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            (connections.isEmpty ? Color.primary : Color.red)
+                                .opacity(colorScheme == .dark ? 0.16 : 0.10),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(connections.isEmpty)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
+
+        let list = filteredConnections
+        if list.isEmpty {
+            emptyCard(icon: "link.badge.plus",
+                      title: connections.isEmpty ? "当前没有活跃连接" : "无匹配连接",
+                      subtitle: connections.isEmpty ? "设备产生网络访问后将在此实时显示。" : "尝试更换搜索关键词。")
+        } else {
+            CardPanel("连接明细", icon: "point.3.connected.trianglepath.dotted", trailing: "\(list.count) 条") {
+                ForEach(Array(list.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 { CardRule() }
+                    connectionRow(item)
+                }
+            }
+        }
     }
 
-    // MARK: - Tab 3：分流规则
+    private func connectionRow(_ item: ClashConnectionItem) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.displayTarget)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
-    @ViewBuilder
-    private var rulesContent: some View {
-        let kw = ruleSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let matched: [ClashRuleItem] = kw.isEmpty ? rules : rules.filter { r in
-            r.payload.lowercased().contains(kw)
-                || r.proxy.lowercased().contains(kw)
-                || r.type.lowercased().contains(kw)
-        }
-        let visibleCount = kw.isEmpty ? min(matched.count, ruleDisplayLimit) : min(matched.count, 300)
-        let visibleRules = Array(matched.prefix(visibleCount))
+                HStack(spacing: 5) {
+                    Text(item.network.uppercased())
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06),
+                                    in: Capsule())
+                    if !item.sourceIP.isEmpty {
+                        Text(item.sourceIP)
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text("· \(item.chainSummary)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.blue)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                CardTitle(title: "分流规则", icon: "list.bullet.rectangle")
-                Spacer(minLength: 6)
-                Text(kw.isEmpty ? "共 \(rules.count) 条" : "匹配 \(matched.count) / \(rules.count) 条")
-                    .font(.system(size: 12))
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(formatBytes(item.totalBytes))
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                Text("↓\(formatBytes(item.download))")
+                    .font(.system(size: 10.5))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
+            .fixedSize()
 
-            searchField(text: $ruleSearch, placeholder: "搜索域名、IP 段、规则类型或策略组")
+            Button {
+                Task { await closeConnection(id: item.id) }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.05), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("断开 \(item.displayTarget)")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
+        .padding(.vertical, 9)
+    }
 
+    // MARK: - Tab 3：分流规则（精简搜索 + 统一列表大卡）
+
+    private var filteredRules: [ClashRuleItem] {
+        let kw = ruleSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !kw.isEmpty else { return rules }
+        return rules.filter {
+            $0.payload.lowercased().contains(kw)
+                || $0.proxy.lowercased().contains(kw)
+                || $0.type.lowercased().contains(kw)
+        }
+    }
+
+    @ViewBuilder
+    private var rulesContent: some View {
         if !rulesLoaded && loading {
             loadingCard("正在读取分流规则…")
-        } else if visibleRules.isEmpty {
-            emptyCard(icon: "doc.text.magnifyingglass",
-                      title: rules.isEmpty ? "未读取到规则" : "没有匹配的规则",
-                      subtitle: rules.isEmpty ? "点击右上角刷新重试。" : "尝试更换关键词。")
+        } else if rules.isEmpty {
+            emptyCard(icon: "list.bullet.rectangle",
+                      title: "暂无分流规则",
+                      subtitle: "内核当前未上报规则列表。")
         } else {
-            LazyVStack(spacing: 8) {
-                ForEach(visibleRules) { rule in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(rule.payload.isEmpty ? rule.type : rule.payload)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Color.primary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            HStack(spacing: 6) {
-                                Text(rule.type)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(Color.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background {
-                                        Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
-                                    }
-                                if rule.hitCount > 0 {
-                                    Text("命中 \(rule.hitCount)")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .monospacedDigit()
-                                        .foregroundStyle(Color.green)
-                                }
-                            }
+            ClashSearchField(text: $ruleSearch, placeholder: "搜索域名、规则类型或目标策略")
+                .cardSurface(horizontal: 12, top: 8, bottom: 8)
+
+            let matched = filteredRules
+            let shown = Array(matched.prefix(ruleDisplayLimit))
+
+            if shown.isEmpty {
+                emptyCard(icon: "magnifyingglass",
+                          title: "无匹配规则",
+                          subtitle: "尝试更换搜索关键词。")
+            } else {
+                CardPanel("分流规则", icon: "list.bullet.rectangle", trailing: "\(matched.count) 条") {
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, rule in
+                        if index > 0 { CardRule() }
+                        ruleRow(rule)
+                    }
+
+                    if matched.count > shown.count {
+                        CardRule()
+                        Button {
+                            ruleDisplayLimit += 200
+                        } label: {
+                            Text("加载更多（剩余 \(matched.count - shown.count) 条）")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.blue)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
                         }
-
-                        Spacer(minLength: 6)
-
-                        Text(rule.proxy)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color.blue)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .cardSurface()
-                }
-
-                if kw.isEmpty && matched.count > ruleDisplayLimit {
-                    Button {
-                        ruleDisplayLimit += 200
-                    } label: {
-                        Text("加载更多（已显示 \(visibleCount) / \(matched.count)）")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Color.blue)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color.blue.opacity(colorScheme == .dark ? 0.16 : 0.10))
-                            }
-                    }
-                    .buttonStyle(.plain)
                 }
             }
         }
     }
 
-    // MARK: - 通用辅助组件
+    private func ruleRow(_ rule: ClashRuleItem) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(rule.payload.isEmpty ? rule.type : rule.payload)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
-    private func searchField(text: Binding<String>, placeholder: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-            TextField(placeholder, text: text)
-                .font(.system(size: 13.5))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled(true)
-            if !text.wrappedValue.isEmpty {
-                Button {
-                    text.wrappedValue = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13))
+                HStack(spacing: 6) {
+                    Text(rule.type)
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
+                    if rule.hitCount > 0 {
+                        Text("命中 \(rule.hitCount)")
+                            .font(.system(size: 10))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
                 }
-                .buttonStyle(.plain)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(rule.proxy)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.blue)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.blue.opacity(colorScheme == .dark ? 0.16 : 0.09), in: Capsule())
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8)
-        .background {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
-        }
+        .padding(.vertical, 9)
     }
+
+    // MARK: - 通用占位卡
 
     private func loadingCard(_ text: String) -> some View {
         HStack(spacing: 10) {
@@ -1118,66 +701,39 @@ struct ClashPanelView: View {
             Text(text)
                 .font(.system(size: 13.5))
                 .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
+            Spacer()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface()
     }
 
     private func emptyCard(icon: String, title: String, subtitle: String) -> some View {
         VStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 24, weight: .medium))
+                .font(.system(size: 26))
                 .foregroundStyle(.secondary)
             Text(title)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.primary)
             Text(subtitle)
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
-        .padding(.vertical, 20)
         .frame(maxWidth: .infinity)
+        .padding(.vertical, 22)
         .cardSurface()
     }
 
-    private func delayValue(for nodeName: String) -> Int? {
-        guard let node = nodesByName[nodeName] else { return nil }
-        return node.delay
-    }
+    // MARK: - 延迟穿透解析
 
-    /// 穿透策略组链路解析当前最终出口节点的真实延迟（例如 吹雪云 → 自动选择 → 133ms）。
     private func resolvedDelay(for nodeName: String, depth: Int = 0) -> Int? {
-        guard !nodeName.isEmpty, depth < 6 else { return nil }
-        if let direct = nodesByName[nodeName]?.delay, direct > 0 {
-            return direct
+        guard !nodeName.isEmpty, depth < 5 else { return nil }
+        if let node = nodesByName[nodeName], let d = node.delay {
+            return d
         }
-        if let subGroup = groups.first(where: { $0.name == nodeName }),
-           !subGroup.now.isEmpty, subGroup.now != nodeName {
+        if let subGroup = groups.first(where: { $0.name == nodeName }), !subGroup.now.isEmpty {
             return resolvedDelay(for: subGroup.now, depth: depth + 1)
         }
-        return nodesByName[nodeName]?.delay
-    }
-
-    private func aliveCount(for group: ClashProxyGroup) -> Int {
-        group.all.filter { name in
-            guard let node = nodesByName[name] else { return false }
-            if node.isBuiltin { return node.alive }
-            if let d = node.delay { return d > 0 }
-            return node.alive
-        }.count
-    }
-
-    private func delayLabel(_ delay: Int) -> String {
-        delay > 0 ? "\(delay) ms" : "超时"
-    }
-
-    private func delayColor(_ delay: Int) -> Color {
-        if delay <= 0 { return Color.secondary }
-        if delay < 150 { return Color.green }
-        if delay < 400 { return Color.orange }
-        return Color.red
+        return nil
     }
 
     // MARK: - 数据加载与控制操作
@@ -1195,35 +751,31 @@ struct ClashPanelView: View {
 
     private func loadProxiesOverview() async {
         guard let client = apiClient else {
-            errorText = "未获取到路由器控制面板地址。"
+            errorText = "未获取到路由器地址"
             return
         }
         loading = true
         defer { loading = false }
         do {
-            let overview = try await client.fetchOverview()
-            groups = overview.groups
-            nodesByName = overview.nodesByName
+            let snap = try await client.fetchOverview()
+            groups = snap.groups
+            nodesByName = snap.nodesByName
             loaded = true
             errorText = nil
         } catch {
-            errorText = "无法连接控制面板：\(error.localizedDescription)"
+            errorText = "连接控制面板失败：\(error.localizedDescription)"
         }
     }
 
     private func selectNode(group: String, node: String) async {
         guard let client = apiClient else { return }
-        let oldGroups = groups
-        if let idx = groups.firstIndex(where: { $0.name == group }) {
-            groups[idx].now = node
-        }
         do {
             try await client.selectProxy(group: group, node: node)
+            if let idx = groups.firstIndex(where: { $0.name == group }) {
+                groups[idx].now = node
+            }
             errorText = nil
-            let feedback = UISelectionFeedbackGenerator()
-            feedback.selectionChanged()
         } catch {
-            groups = oldGroups
             errorText = "切换节点失败：\(error.localizedDescription)"
         }
     }
@@ -1248,9 +800,7 @@ struct ClashPanelView: View {
         testingGroups.insert(group.name)
 
         delayTestTask = Task {
-            defer {
-                testingGroups.remove(group.name)
-            }
+            defer { testingGroups.remove(group.name) }
             let maxConcurrent = 4
             var nextIndex = 0
 
@@ -1269,11 +819,8 @@ struct ClashPanelView: View {
                     if Task.isCancelled { break }
                     if var session = delayTestSession {
                         session.completedCount += 1
-                        if ms > 0 {
-                            session.successCount += 1
-                        } else {
-                            session.timeoutCount += 1
-                        }
+                        if ms > 0 { session.successCount += 1 }
+                        else { session.timeoutCount += 1 }
                         delayTestSession = session
                     }
                     if var node = nodesByName[name] {
@@ -1293,7 +840,7 @@ struct ClashPanelView: View {
 
             guard !Task.isCancelled else { return }
             delayTestSession?.finished = true
-            try? await Task.sleep(for: .milliseconds(850))
+            try? await Task.sleep(for: .milliseconds(900))
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) {
                 delayTestSession = nil
@@ -1308,46 +855,6 @@ struct ClashPanelView: View {
             testingGroups.remove(groupName)
         }
         delayTestSession = nil
-    }
-
-    // MARK: - 无打扰内联测速状态条（不弹窗、不拦截滚动与点选）
-
-    private func delayTestInlineBar(_ session: DelayTestSession) -> some View {
-        let total = max(session.totalCount, 1)
-        let completed = min(session.completedCount, total)
-
-        return HStack(spacing: 8) {
-            if session.finished {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.green)
-            } else {
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(.blue)
-            }
-
-            Text(session.finished
-                 ? "\(session.groupName) 测速完成 · 可用 \(session.successCount)"
-                 : "测速 \(session.groupName) \(completed)/\(total)")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-                .monospacedDigit()
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            Spacer(minLength: 4)
-
-            if !session.finished {
-                Button("取消") {
-                    cancelDelayTest()
-                }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-                .buttonStyle(.plain)
-            }
-        }
-        .cardSurface(horizontal: 12, top: 8, bottom: 8)
     }
 
     private func testSingleNodeDelay(_ nodeName: String) async {
@@ -1413,12 +920,341 @@ struct ClashPanelView: View {
     }
 }
 
-// MARK: - Clash REST 数据模型
+// MARK: - 独立策略组节点二级页（全屏清晰视野 + 明确测速按钮 + 零误触）
 
-private struct ClashProxyGroupSheetTarget: Identifiable, Equatable {
-    var id: String { name }
-    let name: String
+private struct ClashGroupDetailView: View {
+    let group: ClashProxyGroup
+    let nodesByName: [String: ClashProxyNode]
+    let isTestingGroup: Bool
+    let testingNodes: Set<String>
+    let delaySession: DelayTestSession?
+    let onSelectNode: (String) async -> Void
+    let onStartTest: () -> Void
+    let onCancelTest: () -> Void
+    let onTestSingleNode: (String) async -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var search = ""
+    @State private var sortByDelay = false
+    @State private var hideTimeout = false
+
+    private var visibleNodes: [String] {
+        let kw = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var list = group.all.filter { name in
+            if !kw.isEmpty && !name.lowercased().contains(kw) {
+                return false
+            }
+            if hideTimeout, name != group.now {
+                if let d = nodesByName[name]?.delay, d <= 0 {
+                    return false
+                }
+            }
+            return true
+        }
+        if sortByDelay {
+            list.sort { a, b in
+                let da = nodesByName[a]?.delay
+                let db = nodesByName[b]?.delay
+                let ra = da.map { $0 > 0 ? $0 : 2_000_000 } ?? 1_000_000
+                let rb = db.map { $0 > 0 ? $0 : 2_000_000 } ?? 1_000_000
+                if ra != rb { return ra < rb }
+                return a.localizedStandardCompare(b) == .orderedAscending
+            }
+        }
+        return list
+    }
+
+    private var aliveCount: Int {
+        group.all.filter { name in
+            guard let node = nodesByName[name] else { return false }
+            if let d = node.delay { return d > 0 }
+            return node.alive
+        }.count
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: UI.cardSpacing) {
+                controlHeaderCard
+
+                let list = visibleNodes
+                if list.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.secondary)
+                        Text("没有匹配的节点")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("尝试清空搜索词或关闭「隐藏超时」。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                    .cardSurface()
+                } else {
+                    CardPanel(group.isSelectable ? "全部节点（点按切换）" : "节点列表（自动选择组）",
+                              icon: "server.rack",
+                              trailing: "\(list.count)/\(group.all.count)") {
+                        ForEach(Array(list.enumerated()), id: \.element) { index, nodeName in
+                            if index > 0 { CardRule() }
+                            nodeRow(nodeName)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, UI.pagePadding)
+            .padding(.top, UI.pageTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .themedScrollBackground()
+        .primaryButtons()
+        .navigationTitle(group.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.visible, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    if isTestingGroup {
+                        onCancelTest()
+                    } else {
+                        onStartTest()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isTestingGroup {
+                            ProgressView().controlSize(.mini)
+                            Text("停止")
+                        } else {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("测速")
+                        }
+                    }
+                    .font(.system(size: 13.5, weight: .semibold))
+                }
+                .navBarTint()
+                .accessibilityLabel(isTestingGroup ? "停止测速" : "测速 \(group.name)")
+            }
+        }
+    }
+
+    private var controlHeaderCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("当前使用 · \(group.typeLabel)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text(group.now.isEmpty ? "未选择" : group.now)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.blue)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 6)
+                Text("可用 \(aliveCount)/\(group.all.count)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            if group.all.count > 6 {
+                ClashSearchField(text: $search, placeholder: "搜索节点名称")
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        sortByDelay.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(sortByDelay ? "按延迟排序" : "默认排序")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(sortByDelay ? Color.blue : Color.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        (sortByDelay ? Color.blue : Color.primary)
+                            .opacity(colorScheme == .dark ? 0.16 : 0.08),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        hideTimeout.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: hideTimeout ? "eye.slash.fill" : "eye")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("隐藏超时")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(hideTimeout ? Color.blue : Color.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        (hideTimeout ? Color.blue : Color.primary)
+                            .opacity(colorScheme == .dark ? 0.16 : 0.08),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 4)
+            }
+
+            if let session = delaySession {
+                let total = max(session.totalCount, 1)
+                let completed = min(session.completedCount, total)
+                VStack(alignment: .leading, spacing: 5) {
+                    ProgressView(value: Double(completed), total: Double(total))
+                        .tint(session.finished ? .green : .blue)
+                    HStack {
+                        Text(session.finished
+                             ? "测速完成 · 可用 \(session.successCount) · 超时 \(session.timeoutCount)"
+                             : "正在测速 \(completed)/\(total)…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Spacer()
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface()
+    }
+
+    private func nodeRow(_ nodeName: String) -> some View {
+        let isSelected = group.now == nodeName
+        let node = nodesByName[nodeName]
+        let delay = node?.delay
+        let isTestingThis = testingNodes.contains(nodeName)
+
+        return Button {
+            guard group.isSelectable, !isSelected else { return }
+            Task { await onSelectNode(nodeName) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(isSelected ? Color.blue : Color(.systemGray3))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(nodeName)
+                        .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? Color.blue : Color.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let shortType = node?.shortType, !shortType.isEmpty {
+                        Text(shortType)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if isTestingThis {
+                    ProgressView().controlSize(.mini).tint(.blue)
+                } else if let delay {
+                    Text(ClashDelayStyle.label(delay))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(ClashDelayStyle.color(delay))
+                } else {
+                    Text("--")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if group.isSelectable && !isSelected {
+                Button {
+                    Task { await onSelectNode(nodeName) }
+                } label: {
+                    Label("切换到此节点", systemImage: "checkmark.circle")
+                }
+            }
+            Button {
+                Task { await onTestSingleNode(nodeName) }
+            } label: {
+                Label("测试此节点延迟", systemImage: "bolt")
+            }
+            Button {
+                UIPasteboard.general.string = nodeName
+            } label: {
+                Label("复制节点名称", systemImage: "doc.on.doc")
+            }
+        }
+    }
 }
+
+// MARK: - 公共搜索栏与延迟色标
+
+private struct ClashSearchField: View {
+    @Binding var text: String
+    let placeholder: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: $text)
+                .font(.system(size: 13.5))
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7.5)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+private enum ClashDelayStyle {
+    static func label(_ delay: Int) -> String {
+        delay > 0 ? "\(delay) ms" : "超时"
+    }
+
+    static func color(_ delay: Int) -> Color {
+        if delay <= 0 { return .red }
+        if delay <= 150 { return .green }
+        if delay <= 400 { return .blue }
+        if delay <= 800 { return .orange }
+        return .red
+    }
+}
+
+// MARK: - Clash REST 数据模型
 
 private struct DelayTestSession: Equatable {
     let groupName: String
@@ -1653,7 +1489,6 @@ private struct ClashAPIClient {
             }
         }
 
-        // 按 GLOBAL.all 里的官方定义顺序排列策略组，未在 GLOBAL 里的追加到末尾。
         var orderedGroups: [ClashProxyGroup] = []
         var seen: Set<String> = []
         if let globalAll = map["GLOBAL"]?["all"] as? [String] {
@@ -1727,7 +1562,6 @@ private struct ClashAPIClient {
             return out
         }
 
-        // 兜底：若旧内核不支持 /group/{name}/delay，则并发测单节点。
         return await withTaskGroup(of: (String, Int).self) { taskGroup in
             for name in nodes.prefix(40) {
                 taskGroup.addTask {
