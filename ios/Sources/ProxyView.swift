@@ -13,6 +13,9 @@ struct ProxyView: View {
     @State private var refreshing = false
     /// 关闭 OpenClash 二次确认弹窗，避免误触直接断网。
     @State private var confirmStopOpenClash = false
+    /// 对应状态点击启停时的提示弹窗（如已在运行点启动 / 已停止点关闭）。
+    @State private var statusAlertTitle: String?
+    @State private var statusAlertMessage: String?
 
     private var oc: OpenClashInfo { model.openClash }
     /// 只要确认装着就按运行状态上色；其余情况一律灰色（不能给「没装」和「没读过」配色）。
@@ -155,6 +158,26 @@ struct ProxyView: View {
                             }
                         }
                     }
+                } else if let title = statusAlertTitle, let message = statusAlertMessage {
+                    SheetOverlay(onDismiss: {
+                        statusAlertTitle = nil
+                        statusAlertMessage = nil
+                    }) {
+                        SheetOverlayCard {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(title)
+                                    .font(.system(size: 17, weight: .semibold))
+                                Text(message)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            SheetOverlayButton(title: "知道了", tint: .blue) {
+                                statusAlertTitle = nil
+                                statusAlertMessage = nil
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -233,20 +256,23 @@ struct ProxyView: View {
                 .opacity(model.ocStateLoaded && !oc.running ? 0.55 : 1)
 
                 HStack(spacing: 8) {
-                    let startDisabled = model.ocStateLoaded && oc.running
-                    let stopDisabled = model.ocStateLoaded && !oc.running
-
                     actionChip("启动", icon: "play.fill", color: .blue) {
-                        await model.startOpenClash()
+                        if model.ocStateLoaded && oc.running {
+                            statusAlertTitle = "OpenClash 已在运行"
+                            statusAlertMessage = "当前代理服务已处于运行状态，如需重新加载配置可点击「重启」。"
+                        } else {
+                            await model.startOpenClash()
+                        }
                     }
-                    .disabled(startDisabled)
-                    .opacity(startDisabled ? 0.42 : 1)
 
                     actionChip("关闭", icon: "stop.fill", color: .red) {
-                        confirmStopOpenClash = true
+                        if model.ocStateLoaded && !oc.running {
+                            statusAlertTitle = "OpenClash 已关闭"
+                            statusAlertMessage = "当前代理服务未在运行，无需再次关闭。"
+                        } else {
+                            confirmStopOpenClash = true
+                        }
                     }
-                    .disabled(stopDisabled)
-                    .opacity(stopDisabled ? 0.42 : 1)
 
                     actionChip("重启", icon: "arrow.clockwise", color: .blue) {
                         await model.restartOpenClash()
