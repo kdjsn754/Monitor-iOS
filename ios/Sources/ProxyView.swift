@@ -913,6 +913,7 @@ private struct ProxyConfigCenterView: View {
                 .tag(ProxyConfigTab.subscriptions)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+            .pagedLeadingBack(isAtLeading: tab == .configs)
         }
         .themedScrollBackground()
         .primaryButtons()

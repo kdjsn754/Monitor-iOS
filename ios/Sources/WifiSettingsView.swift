@@ -150,6 +150,7 @@ struct WifiSettingsView: View {
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
+                    .pagedLeadingBack(isAtLeading: tab == .main)
                 }
             }
         }

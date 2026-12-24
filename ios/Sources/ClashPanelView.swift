@@ -125,6 +125,7 @@ struct ClashPanelView: View {
                 .tag(PanelTab.rules)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+            .pagedLeadingBack(isAtLeading: activeTab == .proxies)
         }
         .themedScrollBackground()
         .primaryButtons()

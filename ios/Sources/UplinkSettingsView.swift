@@ -52,6 +52,7 @@ struct UplinkSettingsView: View {
                 cellularPage.tag(UplinkMode.cellular)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+            .pagedLeadingBack(isAtLeading: mode == .wired)
         }
         .themedScrollBackground()
         .primaryButtons()

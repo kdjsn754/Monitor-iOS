@@ -100,3 +100,170 @@ private final class BounceTuningView: UIView {
         return nil
     }
 }
+
+// MARK: - 分页二级页最左页右滑返回桥接（v4.2.8）
+
+extension View {
+    /// 挂在带 `TabView(.page)` 的二级页内容容器上：
+    /// 1. 保证屏幕左边缘原生右滑返回手势不被分页滚动吞掉；
+    /// 2. 当处于最左边页签（`isAtLeading == true`）时，在页面任意位置向右滑即可返回上级页面。
+    func pagedLeadingBack(isAtLeading: Bool) -> some View {
+        background(PagedLeadingBackBridge(isAtLeading: isAtLeading))
+    }
+}
+
+struct PagedLeadingBackBridge: UIViewRepresentable {
+    let isAtLeading: Bool
+
+    func makeUIView(context: Context) -> UIView {
+        let view = PagedLeadingBackProbeView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.isAtLeading = isAtLeading
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        guard let probe = uiView as? PagedLeadingBackProbeView else { return }
+        probe.isAtLeading = isAtLeading
+        probe.attachIfNeeded()
+    }
+}
+
+private final class PagedLeadingBackProbeView: UIView, UIGestureRecognizerDelegate {
+    var isAtLeading: Bool = true
+
+    private weak var attachedScroll: UIScrollView?
+    private weak var cachedNav: UINavigationController?
+    private var backPan: UIPanGestureRecognizer?
+    private var didPopInGesture = false
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            detach()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.attachIfNeeded()
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        attachIfNeeded()
+    }
+
+    deinit {
+        detach()
+    }
+
+    func attachIfNeeded() {
+        guard window != nil else { return }
+        if cachedNav == nil {
+            cachedNav = findNavigationController()
+        }
+        if attachedScroll == nil {
+            attachedScroll = findPagingScrollView()
+            if let scroll = attachedScroll {
+                if let pop = cachedNav?.interactivePopGestureRecognizer {
+                    scroll.panGestureRecognizer.require(toFail: pop)
+                }
+                let pan = UIPanGestureRecognizer(target: self, action: #selector(handleBackPan(_:)))
+                pan.cancelsTouchesInView = false
+                pan.delegate = self
+                scroll.addGestureRecognizer(pan)
+                backPan = pan
+            }
+        }
+    }
+
+    private func detach() {
+        if let pan = backPan, let scroll = attachedScroll {
+            scroll.removeGestureRecognizer(pan)
+        }
+        backPan = nil
+        attachedScroll = nil
+        cachedNav = nil
+    }
+
+    @objc private func handleBackPan(_ pan: UIPanGestureRecognizer) {
+        guard isAtLeading else { return }
+        guard let view = pan.view else { return }
+
+        switch pan.state {
+        case .began:
+            didPopInGesture = false
+        case .changed:
+            guard !didPopInGesture else { return }
+            let t = pan.translation(in: view)
+            if t.x > 115, abs(t.x) > abs(t.y) * 1.5 {
+                triggerPop()
+            }
+        case .ended:
+            guard !didPopInGesture else { return }
+            let t = pan.translation(in: view)
+            let v = pan.velocity(in: view)
+            if t.x > 0, abs(t.x) > abs(t.y) * 1.35,
+               (t.x > 64 || (t.x > 30 && v.x > 420)) {
+                triggerPop()
+            }
+        default:
+            didPopInGesture = false
+        }
+    }
+
+    private func triggerPop() {
+        guard let nav = cachedNav ?? findNavigationController(),
+              nav.viewControllers.count > 1 else { return }
+        didPopInGesture = true
+        nav.popViewController(animated: true)
+    }
+
+    // MARK: - UIGestureRecognizerDelegate
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard isAtLeading, let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              let view = pan.view else { return false }
+        let v = pan.velocity(in: view)
+        // 只在向右水平滑动时启动，避免干扰纵向滚动或向左翻页。
+        return v.x > 0 && abs(v.x) > abs(v.y) * 1.2
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+
+    // MARK: - 视图树查找
+
+    private func findNavigationController() -> UINavigationController? {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let nav = current as? UINavigationController { return nav }
+            if let vc = current as? UIViewController, let nav = vc.navigationController { return nav }
+            responder = current.next
+        }
+        return nil
+    }
+
+    private func findPagingScrollView() -> UIScrollView? {
+        guard let root = superview else { return nil }
+        return searchPagingScroll(in: root, depth: 0)
+    }
+
+    private func searchPagingScroll(in view: UIView, depth: Int) -> UIScrollView? {
+        guard depth < 12 else { return nil }
+        if let scroll = view as? UIScrollView, scroll.isPagingEnabled {
+            return scroll
+        }
+        for sub in view.subviews {
+            if let hit = searchPagingScroll(in: sub, depth: depth + 1) {
+                return hit
+            }
+        }
+        return nil
+    }
+}
