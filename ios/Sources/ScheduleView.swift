@@ -154,9 +154,12 @@ struct ScheduleView: View {
     // MARK: - 定时重启卡
 
     private var rebootCard: some View {
+        let on = optimisticToggle["reboot"] ?? state.reboot.enabled
         return WifiCard(title: "定时重启",
                         icon: "arrow.trianglehead.2.clockwise.rotate.90",
-                        tint: WifiPalette.accent) {
+                        tint: WifiPalette.accent,
+                        pill: WifiPill(text: on ? "已启用" : "未启用",
+                                       tone: on ? .live : .neutral)) {
             HStack(spacing: 11) {
                 NavigationLink {
                     ScheduleRebootPage(config: state.reboot)
@@ -190,9 +193,14 @@ struct ScheduleView: View {
     // MARK: - Wi-Fi 定时卡
 
     private var wifiCard: some View {
+        let enabledCount = state.wifiBands.filter(\.isAnyEnabled).count
         return WifiCard(title: "Wi-Fi 定时",
                         icon: "wifi",
-                        tint: WifiPalette.accent) {
+                        tint: WifiPalette.accent,
+                        pill: WifiPill(text: state.wifiBands.isEmpty
+                                       ? "无可用频段"
+                                       : "\(enabledCount) / \(state.wifiBands.count) 启用",
+                                       tone: enabledCount > 0 ? .live : .neutral)) {
             if state.wifiBands.isEmpty {
                 Text("未检测到可用的无线频段")
                     .font(.system(size: 13))
@@ -288,7 +296,9 @@ struct ScheduleView: View {
         let on = optimisticToggle[kind.id] ?? range.enabled
         return WifiCard(title: kind.title,
                         icon: kind.icon,
-                        tint: WifiPalette.accent) {
+                        tint: WifiPalette.accent,
+                        pill: WifiPill(text: on ? "已启用" : "未启用",
+                                       tone: on ? .live : .neutral)) {
             HStack(spacing: 11) {
                 NavigationLink {
                     ScheduleWindowPage(kind: kind, range: range)

@@ -429,7 +429,7 @@ struct SettingsView: View {
                         subtitle: automationSubtitle,
                         icon: "calendar.badge.clock",
                         tint: .blue,
-                        badge: automationBadge
+                        badge: nil
                     )
                 }
                 .buttonStyle(.plain)
