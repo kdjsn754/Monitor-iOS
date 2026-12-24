@@ -405,18 +405,7 @@ struct SettingsView: View {
     private var featuresCard: some View {
         SectionCard("功能设置", icon: "slider.horizontal.3") {
             VStack(spacing: 8) {
-                // v3.8.14：三种状态分开画，别再用一条 `!ledLoaded || ledSupported`。
-                // 旧写法在「已连接但还没读回状态」时就把 `ledEnabled`（默认 true）画出来，
-                // 读回来是关的再跳一次——用户看到的就是「一打开软件，指示灯从开变成关」。
-                if !model.connected {
-                    // 离线：保留上一行的位置与文案（整行 45% 透明度），让人知道有这么个开关。
-                    ledControlRow
-                    CardRule(leading: 44)
-                } else if !model.ledLoaded {
-                    // 在线但还没回读：骨架行，等高不跳。
-                    ledSkeletonRow
-                    CardRule(leading: 44)
-                } else if model.ledSupported {
+                if !model.connected || !model.ledLoaded || model.ledSupported {
                     ledControlRow
                     CardRule(leading: 44)
                 }
@@ -426,7 +415,7 @@ struct SettingsView: View {
                 } label: {
                     settingsNavRow(
                         title: "定时任务",
-                        subtitle: automationSubtitle,
+                        subtitle: "指示灯、定时重启、Wi-Fi 定时",
                         icon: "calendar.badge.clock",
                         tint: .blue,
                         badge: nil
@@ -473,28 +462,13 @@ struct SettingsView: View {
         }
     }
 
-    /// 状态还没读回来时的占位：几何尺寸与 `ledControlRow` 一致（32pt 图标、两行字、右侧开关），
-    /// 换行时不推挤下面的「定时任务」。
-    private var ledSkeletonRow: some View {
-        HStack(spacing: 12) {
-            SkeletonBar(width: 32, height: 32, radius: 9)
-            VStack(alignment: .leading, spacing: 6) {
-                SkeletonBar(width: 88, height: 12)
-                SkeletonBar(width: 152, height: 9)
-            }
-            Spacer(minLength: 6)
-            SkeletonBar(width: 44, height: 26, radius: 13)
-        }
-        .padding(.vertical, 4)
-    }
-
     private var ledControlRow: some View {
-        // v3.8.13：卡片里四个图标统一用同一个蓝（用户要求），状态靠 lightbulb.fill /
-        // lightbulb.slash 区分，不再用橙色表示「已点亮」——橙色在这一行会显得像警告。
         let iconTint = Color.blue
+        let syncing = model.connected && !model.ledLoaded
         let subtitle: String = {
             if model.ledBusy { return "正在应用指示灯设置…" }
             if !model.connected { return "需先连接路由器" }
+            if syncing { return "正在同步指示灯状态…" }
             return model.ledEnabled ? "当前已点亮，点击立即熄灭" : "当前已熄灭，点击立即恢复"
         }()
 
@@ -502,7 +476,7 @@ struct SettingsView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(iconTint.opacity(0.12))
-                Image(systemName: model.ledEnabled ? "lightbulb.fill" : "lightbulb.slash")
+                Image(systemName: (syncing || model.ledEnabled) ? "lightbulb.fill" : "lightbulb.slash")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(iconTint)
             }
@@ -520,20 +494,26 @@ struct SettingsView: View {
 
             Spacer(minLength: 6)
 
-            if model.ledBusy {
+            if syncing {
                 ProgressView()
                     .controlSize(.small)
-            }
-
-            Toggle("", isOn: Binding(
-                get: { model.ledEnabled },
-                set: { newValue in
-                    Task { await model.setLedEnabled(newValue) }
+                    .frame(width: 51, height: 31)
+            } else {
+                if model.ledBusy {
+                    ProgressView()
+                        .controlSize(.small)
                 }
-            ))
-            .labelsHidden()
-            .blueSwitch()
-            .disabled(!model.connected || model.ledBusy)
+
+                Toggle("", isOn: Binding(
+                    get: { model.ledEnabled },
+                    set: { newValue in
+                        Task { await model.setLedEnabled(newValue) }
+                    }
+                ))
+                .labelsHidden()
+                .blueSwitch()
+                .disabled(!model.connected || model.ledBusy)
+            }
         }
         .padding(.vertical, 4)
         .opacity(model.connected ? 1.0 : 0.45)
@@ -632,17 +612,6 @@ struct SettingsView: View {
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
-    }
-
-    private var automationBadge: String? {
-        guard model.schedule.loaded, model.schedule.activeCount > 0 else { return nil }
-        return "\(model.schedule.activeCount) 项"
-    }
-
-    private var automationSubtitle: String {
-        guard model.schedule.loaded else { return "指示灯、定时重启、Wi-Fi 定时" }
-        let count = model.schedule.activeCount
-        return count == 0 ? "指示灯、定时重启、Wi-Fi 定时" : "已启用 \(count) 项定时任务"
     }
 
     // MARK: - 关于
