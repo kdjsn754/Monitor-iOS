@@ -58,6 +58,7 @@ struct ClashPanelView: View {
     @State private var connSearch = ""
     @State private var connSort: ConnSort = .traffic
     @State private var connPaused = false
+    @State private var expandedConnIDs: Set<String> = []
     @State private var confirmCloseAll = false
 
     @State private var rules: [ClashRuleItem] = []
@@ -365,15 +366,16 @@ struct ClashPanelView: View {
                                         in: Capsule())
                     }
 
-                    HStack(spacing: 5) {
+                    HStack(alignment: .top, spacing: 5) {
                         Circle()
                             .fill(group.now.isEmpty ? Color.secondary.opacity(0.4) : Color.blue)
                             .frame(width: 5.5, height: 5.5)
+                            .padding(.top, 5)
                         Text(group.now.isEmpty ? "未选择" : group.now)
                             .font(.system(size: 12.5))
                             .foregroundStyle(group.now.isEmpty ? Color.secondary : Color.blue)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -543,64 +545,122 @@ struct ClashPanelView: View {
     }
 
     private func connectionRow(_ item: ClashConnectionItem) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+        let expanded = expandedConnIDs.contains(item.id)
+        let dark = colorScheme == .dark
+
+        return VStack(alignment: .leading, spacing: 6) {
+            // 第一行：目标主机（最多 2 行完整展示）+ 右上角断开钮
+            HStack(alignment: .top, spacing: 8) {
                 Text(item.displayTarget)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(expanded ? 4 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(spacing: 5) {
-                    Text(item.network.uppercased())
-                        .font(.system(size: 9.5, weight: .semibold))
+                Button {
+                    Task { await closeConnection(id: item.id) }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06),
-                                    in: Capsule())
-                    if !item.sourceIP.isEmpty {
-                        Text(item.sourceIP)
+                        .frame(width: 24, height: 24)
+                        .background(Color.primary.opacity(dark ? 0.09 : 0.05), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("断开 \(item.displayTarget)")
+            }
+
+            // 第二行：完整策略链（独立占行，不再与来源 IP 互相挤压）
+            HStack(alignment: .top, spacing: 5) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.blue)
+                    .padding(.top, 2)
+                Text(item.chainSummary)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.blue)
+                    .lineLimit(expanded ? 3 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // 第三行：左侧协议 + 来源 IP，右侧上下行流量
+            HStack(spacing: 6) {
+                Text(item.network.uppercased())
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.primary.opacity(dark ? 0.10 : 0.06), in: Capsule())
+
+                if !item.sourceIP.isEmpty {
+                    Text(item.sourceIP)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 7) {
+                    Text("↓\(formatBytes(item.download))")
+                        .foregroundStyle(.primary)
+                    Text("↑\(formatBytes(item.upload))")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.system(size: 11, weight: .medium))
+                .monospacedDigit()
+                .fixedSize()
+            }
+
+            // 点按展开完整详情（命中规则、目标 IP、一键复制）
+            if expanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !item.destinationIP.isEmpty && item.destinationIP != item.host {
+                        Text("目标 IP：\(item.destinationIP)\(item.destinationPort.isEmpty ? "" : ":\(item.destinationPort)")")
                             .font(.system(size: 11))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
                     }
-                    Text("· \(item.chainSummary)")
+                    Text("命中规则：\(item.ruleSummary)")
                         .font(.system(size: 11))
-                        .foregroundStyle(.blue)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Text("总流量：\(formatBytes(item.totalBytes))")
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = item.displayTarget
+                        } label: {
+                            Label("复制目标", systemImage: "doc.on.doc")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.blue)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.primary.opacity(dark ? 0.06 : 0.04),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                if expanded {
+                    expandedConnIDs.remove(item.id)
+                } else {
+                    expandedConnIDs.insert(item.id)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(formatBytes(item.totalBytes))
-                    .font(.system(size: 12, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.primary)
-                Text("↓\(formatBytes(item.download))")
-                    .font(.system(size: 10.5))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            .fixedSize()
-
-            Button {
-                Task { await closeConnection(id: item.id) }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.05), in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("断开 \(item.displayTarget)")
         }
-        .padding(.vertical, 9)
     }
 
     // MARK: - Tab 3：分流规则（精简搜索 + 统一列表大卡）
@@ -660,13 +720,13 @@ struct ClashPanelView: View {
     }
 
     private func ruleRow(_ rule: ClashRuleItem) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(rule.payload.isEmpty ? rule.type : rule.payload)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 6) {
                     Text(rule.type)
@@ -683,7 +743,7 @@ struct ClashPanelView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Text(rule.proxy)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.blue)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
@@ -1156,8 +1216,8 @@ private struct ClashGroupDetailView: View {
                     Text(nodeName)
                         .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(isSelected ? Color.blue : Color.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if let shortType = node?.shortType, !shortType.isEmpty {
                         Text(shortType)

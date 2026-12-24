@@ -478,23 +478,41 @@ struct ProxyLogOverlayView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 54)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 9) {
+                    VStack(alignment: .leading, spacing: 9) {
                         ForEach(session.lines) { line in
                             ProxyLogRowView(line: line)
                                 .id(line.id)
                         }
-                        Color.clear.frame(height: 2).id("PROXY_LOG_BOTTOM")
+                        Color.clear.frame(height: 4).id("PROXY_LOG_BOTTOM")
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
             }
             .frame(height: 270)
-            .onChange(of: session.lines.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.16)) {
-                    proxy.scrollTo("PROXY_LOG_BOTTOM", anchor: .bottom)
-                }
+            .onAppear {
+                scrollToLatest(proxy, animated: false)
             }
+            .onChange(of: session.lines.last?.id) { _, _ in
+                scrollToLatest(proxy, animated: true)
+            }
+            .onChange(of: session.phase) { _, _ in
+                scrollToLatest(proxy, animated: true)
+            }
+        }
+    }
+
+    private func scrollToLatest(_ proxy: ScrollViewProxy, animated: Bool) {
+        if animated {
+            withAnimation(.easeOut(duration: 0.16)) {
+                proxy.scrollTo("PROXY_LOG_BOTTOM", anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo("PROXY_LOG_BOTTOM", anchor: .bottom)
+        }
+        // 多行折行排版完成后再补滚一拍，避免最新一行停在可视区外。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            proxy.scrollTo("PROXY_LOG_BOTTOM", anchor: .bottom)
         }
     }
 
