@@ -222,7 +222,10 @@ private final class PagedLeadingBackProbeView: UIView, UIGestureRecognizerDelega
 
     // MARK: - UIGestureRecognizerDelegate
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === backPan else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
         guard isAtLeading, let pan = gestureRecognizer as? UIPanGestureRecognizer,
               let view = pan.view else { return false }
         let v = pan.velocity(in: view)
