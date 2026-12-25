@@ -693,9 +693,8 @@ struct USBFileView: View {
 
     @ToolbarContentBuilder
     private var toolbarItems: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            HStack(spacing: 12) {
-                if selecting {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if selecting {
                     Button(selectedIDs.count == displayedItems.count ? "取消全选" : "全选") {
                         if selectedIDs.count == displayedItems.count {
                             selectedIDs.removeAll()
@@ -809,7 +808,6 @@ struct USBFileView: View {
                         Image(systemName: "ellipsis.circle")
                     }
                     .navBarTint()
-                }
             }
         }
     }

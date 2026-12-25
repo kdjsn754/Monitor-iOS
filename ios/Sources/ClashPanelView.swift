@@ -216,7 +216,7 @@ struct ClashPanelView: View {
                     await loadProxiesOverview()
                 }
             case .connections:
-                await loadConnections(silent: false)
+                await loadConnections(silent: true)
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
                     if Task.isCancelled || activeTab != .connections { break }
@@ -226,7 +226,7 @@ struct ClashPanelView: View {
                 }
             case .rules:
                 if !rulesLoaded {
-                    await loadRules()
+                    await loadRules(silent: true)
                 }
             }
         }
@@ -967,10 +967,10 @@ struct ClashPanelView: View {
         }
     }
 
-    private func loadRules() async {
+    private func loadRules(silent: Bool = false) async {
         guard let client = apiClient else { return }
-        loading = true
-        defer { loading = false }
+        if !silent { loading = true }
+        defer { if !silent { loading = false } }
         do {
             rules = try await client.fetchRules()
             rulesLoaded = true
