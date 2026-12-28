@@ -158,6 +158,9 @@ struct PagedLeadingBackBridge: UIViewRepresentable {
 }
 
 private final class PagedLeadingBackProbeView: UIView {
+    /// 导航栈显示完成通知（避开 SDK 里不同的 Swift 导入名，直接用 ObjC 原名）。
+    fileprivate static let navDidShow = Notification.Name("UINavigationControllerDidShowViewControllerNotification")
+
     var onFallbackBack: (() -> Void)?
 
     private var atLeading = true
@@ -200,13 +203,13 @@ private final class PagedLeadingBackProbeView: UIView {
         if nav == nil || nav?.view.window == nil {
             let found = findNavigationController()
             if nav !== found {
-                if let old = nav { NotificationCenter.default.removeObserver(self, name: UINavigationController.didShowViewControllerNotification, object: old) }
+                if let old = nav { NotificationCenter.default.removeObserver(self, name: PagedLeadingBackProbeView.navDidShow, object: old) }
                 nav = found
                 if let found {
                     NotificationCenter.default.addObserver(
                         self,
                         selector: #selector(handleNavDidShow),
-                        name: UINavigationController.didShowViewControllerNotification,
+                        name: PagedLeadingBackProbeView.navDidShow,
                         object: found
                     )
                 }
@@ -279,7 +282,7 @@ private final class PagedLeadingBackProbeView: UIView {
 
     private func teardown() {
         if let old = nav {
-            NotificationCenter.default.removeObserver(self, name: UINavigationController.didShowViewControllerNotification, object: old)
+            NotificationCenter.default.removeObserver(self, name: PagedLeadingBackProbeView.navDidShow, object: old)
         }
         if let g = gate {
             g.view?.removeGestureRecognizer(g)
