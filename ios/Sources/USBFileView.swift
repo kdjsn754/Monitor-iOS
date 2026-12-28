@@ -712,17 +712,17 @@ struct USBFileView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .navBarTint()
                 } else {
-                    if !mount.isEmpty {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                showSearchBar.toggle()
-                                if !showSearchBar { searchText = "" }
-                            }
-                        } label: {
-                            Image(systemName: showSearchBar ? "xmark.circle" : "magnifyingglass")
+                    // 位置始终保留（未挂载/加载中仅禁用），避免挂载点回读后按钮才出现导致导航栏胶囊重排跳动
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showSearchBar.toggle()
+                            if !showSearchBar { searchText = "" }
                         }
-                        .navBarTint()
+                    } label: {
+                        Image(systemName: showSearchBar ? "xmark.circle" : "magnifyingglass")
                     }
+                    .navBarTint()
+                    .disabled(mount.isEmpty)
 
                     // 列表 / 网格切换
                     Button {

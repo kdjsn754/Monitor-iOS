@@ -247,13 +247,6 @@ struct ClashPanelView: View {
         return HStack(spacing: 3) {
             ForEach(PanelTab.allCases) { item in
                 let on = item == activeTab
-                let countBadge: Int = {
-                    switch item {
-                    case .proxies: return groups.count
-                    case .connections: return connections.count
-                    case .rules: return rulesLoaded ? rules.count : 0
-                    }
-                }()
 
                 Button {
                     if activeTab != item {
@@ -262,39 +255,25 @@ struct ClashPanelView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Text(item.title)
-                            .font(.system(size: 13.5, weight: on ? .semibold : .medium))
-                            .foregroundStyle(on ? Color.primary : Color.secondary)
-                        if countBadge > 0 {
-                            Text(countBadge > 999 ? "999+" : "\(countBadge)")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(on ? Color.blue : Color.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    (on ? Color.blue : Color.secondary).opacity(0.12),
-                                    in: Capsule()
-                                )
+                    Text(item.title)
+                        .font(.system(size: 13.5, weight: on ? .semibold : .medium))
+                        .foregroundStyle(on ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .background {
+                            if on {
+                                Capsule()
+                                    .fill(activeFill)
+                                    .overlay {
+                                        Capsule()
+                                            .strokeBorder(dark ? Color.blue.opacity(0.32) : Color.black.opacity(0.06),
+                                                          lineWidth: 0.6)
+                                    }
+                                    .shadow(color: Color.black.opacity(dark ? 0.18 : 0.05), radius: 3, y: 1)
+                                    .matchedGeometryEffect(id: "clashTab", in: tabNS)
+                            }
                         }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 36)
-                    .background {
-                        if on {
-                            Capsule()
-                                .fill(activeFill)
-                                .overlay {
-                                    Capsule()
-                                        .strokeBorder(dark ? Color.blue.opacity(0.32) : Color.black.opacity(0.06),
-                                                      lineWidth: 0.6)
-                                }
-                                .shadow(color: Color.black.opacity(dark ? 0.18 : 0.05), radius: 3, y: 1)
-                                .matchedGeometryEffect(id: "clashTab", in: tabNS)
-                        }
-                    }
-                    .contentShape(Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
