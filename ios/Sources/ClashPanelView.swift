@@ -1,86 +1,37 @@
 import SwiftUI
 import UIKit
+import Observation
 
-// MARK: - 原生 Clash / Mihomo 控制面板（v4.2.5 彻底重构）
+// MARK: - 原生 Clash / Mihomo 控制面板（v4.2.5 彻底重构；v4.3.4 拆页隔离重算）
 
 /// 代理控制面板主视图：
-/// - 顶栏固定三段浮游胶囊 + `TabView(.page)` 左右手势丝滑切换「代理 ↔ 连接 ↔ 规则」；
+/// - 顶栏固定三段浮游胶囊 + `TabView(.page)` 左右手势切换「代理 ↔ 连接 ↔ 规则」；
+/// - 三个分页各自是独立子视图（`ClashProxiesPage` / `ClashConnectionsPage` / `ClashRulesPage`），
+///   数据与加载逻辑收在 `ClashPanelModel`（`@Observable`）。切页只改 `activeTab`，父视图 body
+///   只重建胶囊和 TabView 壳，三页内容不跟着重算；连接页 2 秒轮询也只刷新连接页自己；
 /// - 代理页采用统一的策略组列表大卡（零行内测速按钮，彻底杜绝误触测速），点行 push 进入全屏节点二级页；
 /// - 节点二级页右上角提供明确的「测速 / 停止」按钮，内置搜索、按延迟排序、隐藏超时与清爽单列节点列表；
 /// - 连接页与规则页均收口为「精简筛选栏 + 统一大列表卡」，在全透明壁纸下依然清晰利落。
+@MainActor
 struct ClashPanelView: View {
     @Environment(AppModel.self) private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
-    private enum PanelTab: String, CaseIterable, Identifiable {
-        case proxies
-        case connections
-        case rules
-
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .proxies: return "代理"
-            case .connections: return "连接"
-            case .rules: return "规则"
-            }
-        }
-    }
-
-    private enum ConnSort: String, CaseIterable, Identifiable {
-        case traffic
-        case recent
-
-        var id: String { rawValue }
-        var title: String { self == .traffic ? "按流量" : "按最新" }
-    }
-
+    @State private var store = ClashPanelModel()
+    @State private var activeTab: ClashPanelTab = .proxies
     @Namespace private var tabNS
 
-    @State private var activeTab: PanelTab = .proxies
-    @State private var loading = false
-    @State private var loaded = false
-    @State private var errorText: String?
-
-    @State private var groups: [ClashProxyGroup] = []
-    @State private var nodesByName: [String: ClashProxyNode] = [:]
-    @State private var groupSearch = ""
-    @State private var selectedGroupName: String?
-
-    @State private var testingGroups: Set<String> = []
-    @State private var testingNodes: Set<String> = []
-    @State private var delayTestSession: DelayTestSession?
-    @State private var delayTestTask: Task<Void, Never>?
-
-    @State private var connections: [ClashConnectionItem] = []
-    @State private var connDownloadTotal: Double = 0
-    @State private var connUploadTotal: Double = 0
-    @State private var connSearch = ""
-    @State private var connSort: ConnSort = .traffic
-    @State private var connPaused = false
-    @State private var expandedConnIDs: Set<String> = []
-    @State private var confirmCloseAll = false
-
-    @State private var rules: [ClashRuleItem] = []
-    @State private var rulesLoaded = false
-    @State private var ruleSearch = ""
-    @State private var ruleDisplayLimit = 200
-
-    private var apiClient: ClashAPIClient? {
-        guard let host = model.currentProfile?.host, !host.isEmpty else { return nil }
-        let port = model.openClash.panelPort > 0 ? model.openClash.panelPort : 9090
-        return ClashAPIClient(host: host, port: port, secret: model.openClash.secret)
-    }
-
     var body: some View {
+        @Bindable var bind = store
+
         VStack(spacing: 0) {
             VStack(spacing: 10) {
                 tabBar
 
-                if let err = errorText, !err.isEmpty {
+                if let err = store.errorText, !err.isEmpty {
                     ErrorBanner(text: err) {
-                        errorText = nil
+                        store.errorText = nil
                     }
                 }
             }
@@ -89,41 +40,14 @@ struct ClashPanelView: View {
             .padding(.bottom, UI.pagedBarBottomPadding)
 
             TabView(selection: $activeTab) {
-                ScrollView {
-                    VStack(spacing: UI.cardSpacing) {
-                        proxiesContent
-                    }
-                    .padding(.horizontal, UI.pagePadding)
-                    .padding(.top, UI.pagedBodyTopPadding)
-                    .padding(.bottom, UI.pageBottomPadding)
-                    .background(ScrollBounceTuning())
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .tag(PanelTab.proxies)
+                ClashProxiesPage(store: store)
+                    .tag(ClashPanelTab.proxies)
 
-                ScrollView {
-                    VStack(spacing: UI.cardSpacing) {
-                        connectionsContent
-                    }
-                    .padding(.horizontal, UI.pagePadding)
-                    .padding(.top, UI.pagedBodyTopPadding)
-                    .padding(.bottom, UI.pageBottomPadding)
-                    .background(ScrollBounceTuning())
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .tag(PanelTab.connections)
+                ClashConnectionsPage(store: store)
+                    .tag(ClashPanelTab.connections)
 
-                ScrollView {
-                    VStack(spacing: UI.cardSpacing) {
-                        rulesContent
-                    }
-                    .padding(.horizontal, UI.pagePadding)
-                    .padding(.top, UI.pagedBodyTopPadding)
-                    .padding(.bottom, UI.pageBottomPadding)
-                    .background(ScrollBounceTuning())
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .tag(PanelTab.rules)
+                ClashRulesPage(store: store)
+                    .tag(ClashPanelTab.rules)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .pagedLeadingBack(isAtLeading: activeTab == .proxies, onFallbackBack: { dismiss() })
@@ -136,11 +60,12 @@ struct ClashPanelView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    guard !loading else { return }
-                    Task { await reloadCurrentTab() }
+                    guard !store.loading else { return }
+                    let tab = activeTab
+                    Task { await store.reloadCurrentTab(tab) }
                 } label: {
                     ZStack {
-                        if loading {
+                        if store.loading {
                             ProgressView().controlSize(.mini)
                         } else {
                             Image(systemName: "arrow.triangle.2.circlepath")
@@ -149,44 +74,44 @@ struct ClashPanelView: View {
                     .frame(width: 24, height: 24)
                 }
                 .navBarTint()
-                .disabled(loading)
+                .disabled(store.loading)
                 .accessibilityLabel("刷新控制面板")
             }
         }
-        .navigationDestination(item: $selectedGroupName) { groupName in
-            if let group = groups.first(where: { $0.name == groupName }) {
+        .navigationDestination(item: $bind.selectedGroupName) { groupName in
+            if let group = store.groups.first(where: { $0.name == groupName }) {
                 ClashGroupDetailView(
                     group: group,
-                    nodesByName: nodesByName,
-                    isTestingGroup: testingGroups.contains(group.name),
-                    testingNodes: testingNodes,
-                    delaySession: (delayTestSession?.groupName == group.name) ? delayTestSession : nil,
+                    nodesByName: store.nodesByName,
+                    isTestingGroup: store.testingGroups.contains(group.name),
+                    testingNodes: store.testingNodes,
+                    delaySession: (store.delayTestSession?.groupName == group.name) ? store.delayTestSession : nil,
                     onSelectNode: { node in
-                        await selectNode(group: group.name, node: node)
+                        await store.selectNode(group: group.name, node: node)
                     },
                     onStartTest: {
-                        startGroupDelayTest(group)
+                        store.startGroupDelayTest(group)
                     },
                     onCancelTest: {
-                        cancelDelayTest()
+                        store.cancelDelayTest()
                     },
                     onTestSingleNode: { node in
-                        await testSingleNodeDelay(node)
+                        await store.testSingleNodeDelay(node)
                     }
                 )
             }
         }
         .onAppear {
+            store.model = model
             model.pushSecondarySuspend()
         }
         .onDisappear {
-            delayTestTask?.cancel()
-            delayTestTask = nil
+            store.cancelDelayTest()
             model.popSecondarySuspend()
         }
         .overlay {
-            if confirmCloseAll {
-                SheetOverlay(onDismiss: { confirmCloseAll = false }) {
+            if store.confirmCloseAll {
+                SheetOverlay(onDismiss: { store.confirmCloseAll = false }) {
                     SheetOverlayCard {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("断开全部活跃连接？")
@@ -198,10 +123,10 @@ struct ClashPanelView: View {
                         }
 
                         HStack(spacing: 10) {
-                            SheetOverlayButton(title: "取消") { confirmCloseAll = false }
+                            SheetOverlayButton(title: "取消") { store.confirmCloseAll = false }
                             SheetOverlayButton(title: "全部断开", tint: .red) {
-                                confirmCloseAll = false
-                                Task { await closeAllConnections() }
+                                store.confirmCloseAll = false
+                                Task { await store.closeAllConnections() }
                             }
                         }
                     }
@@ -209,25 +134,31 @@ struct ClashPanelView: View {
             }
         }
         .task(id: activeTab) {
+            store.model = model
             switch activeTab {
             case .proxies:
-                if !loaded {
+                if !store.loaded {
                     try? await Task.sleep(for: .milliseconds(100))
                     if Task.isCancelled { return }
-                    await loadProxiesOverview()
+                    await store.loadProxiesOverview()
                 }
             case .connections:
-                await loadConnections(silent: true)
+                // 先等分页转场动画走完再拉数据，避免请求在动画期间返回、触发列表重排掉帧
+                try? await Task.sleep(for: .milliseconds(260))
+                if Task.isCancelled || activeTab != .connections { return }
+                await store.loadConnections(silent: true)
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
                     if Task.isCancelled || activeTab != .connections { break }
-                    if !connPaused {
-                        await loadConnections(silent: true)
+                    if !store.connPaused {
+                        await store.loadConnections(silent: true)
                     }
                 }
             case .rules:
-                if !rulesLoaded {
-                    await loadRules(silent: true)
+                if !store.rulesLoaded {
+                    try? await Task.sleep(for: .milliseconds(260))
+                    if Task.isCancelled || activeTab != .rules { return }
+                    await store.loadRules(silent: true)
                 }
             }
         }
@@ -236,8 +167,8 @@ struct ClashPanelView: View {
     // MARK: - 顶部三段浮游胶囊
 
     private var tabBar: some View {
-        let store = BackgroundImageStore.shared
-        let fillAlpha = store.surfaceFillAlpha
+        let bgStore = BackgroundImageStore.shared
+        let fillAlpha = bgStore.surfaceFillAlpha
         let dark = colorScheme == .dark
         let trayColor = dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.055)
         let activeFill = dark
@@ -245,7 +176,7 @@ struct ClashPanelView: View {
             : Color.white.opacity(max(0.28, fillAlpha))
 
         return HStack(spacing: 3) {
-            ForEach(PanelTab.allCases) { item in
+            ForEach(ClashPanelTab.allCases) { item in
                 let on = item == activeTab
 
                 Button {
@@ -281,36 +212,298 @@ struct ClashPanelView: View {
         .padding(3)
         .background(trayColor, in: Capsule())
     }
+}
 
-    // MARK: - Tab 1：代理策略组（统一列表大卡，零行内测速误触）
+// MARK: - 分页模型（@Observable：只有读取了对应属性的页面才会随该属性变化重算）
+
+@MainActor
+@Observable
+private final class ClashPanelModel {
+    /// 由 `ClashPanelView` 在出现时注入，访问路由器地址 / Clash 端口 / 密钥与全局通知。
+    var model: AppModel?
+
+    // 代理页
+    var groups: [ClashProxyGroup] = []
+    var nodesByName: [String: ClashProxyNode] = [:]
+    var groupSearch = ""
+    var selectedGroupName: String?
+    var testingGroups: Set<String> = []
+    var testingNodes: Set<String> = []
+    var delayTestSession: DelayTestSession?
+    @ObservationIgnored private var delayTestTask: Task<Void, Never>?
+
+    // 连接页
+    var connections: [ClashConnectionItem] = []
+    var connDownloadTotal: Double = 0
+    var connUploadTotal: Double = 0
+    var connSearch = ""
+    var connSort: ClashConnSort = .traffic
+    var connPaused = false
+    var expandedConnIDs: Set<String> = []
+    var confirmCloseAll = false
+
+    // 规则页
+    var rules: [ClashRuleItem] = []
+    var rulesLoaded = false
+    var ruleSearch = ""
+    var ruleDisplayLimit = 200
+
+    // 公共
+    var loading = false
+    var loaded = false
+    var errorText: String?
+
+    private var apiClient: ClashAPIClient? {
+        guard let host = model?.currentProfile?.host, !host.isEmpty else { return nil }
+        let panelPort = model?.openClash.panelPort ?? 0
+        let port = panelPort > 0 ? panelPort : 9090
+        return ClashAPIClient(host: host, port: port, secret: model?.openClash.secret ?? "")
+    }
+
+    // MARK: - 延迟穿透解析
+
+    func resolvedDelay(for nodeName: String, depth: Int = 0) -> Int? {
+        guard !nodeName.isEmpty, depth < 5 else { return nil }
+        if let node = nodesByName[nodeName], let d = node.delay {
+            return d
+        }
+        if let subGroup = groups.first(where: { $0.name == nodeName }), !subGroup.now.isEmpty {
+            return resolvedDelay(for: subGroup.now, depth: depth + 1)
+        }
+        return nil
+    }
+
+    // MARK: - 数据加载与控制操作
+
+    func reloadCurrentTab(_ tab: ClashPanelTab) async {
+        switch tab {
+        case .proxies:
+            await loadProxiesOverview()
+        case .connections:
+            await loadConnections(silent: false)
+        case .rules:
+            await loadRules()
+        }
+    }
+
+    func loadProxiesOverview() async {
+        guard let client = apiClient else {
+            errorText = "未获取到路由器地址"
+            return
+        }
+        loading = true
+        defer { loading = false }
+        do {
+            let snap = try await client.fetchOverview()
+            groups = snap.groups
+            nodesByName = snap.nodesByName
+            loaded = true
+            errorText = nil
+        } catch {
+            errorText = "连接控制面板失败：\(error.localizedDescription)"
+        }
+    }
+
+    func selectNode(group: String, node: String) async {
+        guard let client = apiClient else { return }
+        do {
+            try await client.selectProxy(group: group, node: node)
+            if let idx = groups.firstIndex(where: { $0.name == group }) {
+                groups[idx].now = node
+            }
+            errorText = nil
+        } catch {
+            errorText = "切换节点失败：\(error.localizedDescription)"
+        }
+    }
+
+    func startGroupDelayTest(_ group: ClashProxyGroup) {
+        guard let client = apiClient else { return }
+        delayTestTask?.cancel()
+
+        let filteredTargets = group.all.filter { name in
+            guard let node = nodesByName[name] else { return true }
+            return !node.isBuiltin
+        }
+        let targets = filteredTargets.isEmpty ? group.all : filteredTargets
+        delayTestSession = DelayTestSession(
+            groupName: group.name,
+            totalCount: targets.count,
+            completedCount: 0,
+            successCount: 0,
+            timeoutCount: 0,
+            finished: false
+        )
+        testingGroups.insert(group.name)
+
+        delayTestTask = Task {
+            defer { testingGroups.remove(group.name) }
+            let maxConcurrent = 4
+            var nextIndex = 0
+
+            await withTaskGroup(of: (String, Int).self) { taskGroup in
+                let initialCount = min(maxConcurrent, targets.count)
+                for _ in 0..<initialCount {
+                    let name = targets[nextIndex]
+                    nextIndex += 1
+                    taskGroup.addTask {
+                        let ms = await client.testNodeDelay(node: name)
+                        return (name, ms)
+                    }
+                }
+
+                for await (name, ms) in taskGroup {
+                    if Task.isCancelled { break }
+                    if var session = delayTestSession {
+                        session.completedCount += 1
+                        if ms > 0 { session.successCount += 1 }
+                        else { session.timeoutCount += 1 }
+                        delayTestSession = session
+                    }
+                    if var node = nodesByName[name] {
+                        node.delay = ms
+                        nodesByName[name] = node
+                    }
+                    if nextIndex < targets.count && !Task.isCancelled {
+                        let nextName = targets[nextIndex]
+                        nextIndex += 1
+                        taskGroup.addTask {
+                            let nextMs = await client.testNodeDelay(node: nextName)
+                            return (nextName, nextMs)
+                        }
+                    }
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            delayTestSession?.finished = true
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                delayTestSession = nil
+            }
+        }
+    }
+
+    func cancelDelayTest() {
+        delayTestTask?.cancel()
+        delayTestTask = nil
+        if let groupName = delayTestSession?.groupName {
+            testingGroups.remove(groupName)
+        }
+        delayTestSession = nil
+    }
+
+    func testSingleNodeDelay(_ nodeName: String) async {
+        guard let client = apiClient else { return }
+        testingNodes.insert(nodeName)
+        defer { testingNodes.remove(nodeName) }
+        let ms = await client.testNodeDelay(node: nodeName)
+        if var node = nodesByName[nodeName] {
+            node.delay = ms
+            nodesByName[nodeName] = node
+        }
+    }
+
+    func loadConnections(silent: Bool) async {
+        guard let client = apiClient else { return }
+        if !silent { loading = true }
+        defer { if !silent { loading = false } }
+        do {
+            let snap = try await client.fetchConnections()
+            connDownloadTotal = snap.downloadTotal
+            connUploadTotal = snap.uploadTotal
+            connections = snap.items
+            if !silent { errorText = nil }
+        } catch {
+            if !silent {
+                errorText = "读取连接列表失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func closeConnection(id: String) async {
+        guard let client = apiClient else { return }
+        do {
+            try await client.closeConnection(id: id)
+            connections.removeAll { $0.id == id }
+        } catch {
+            errorText = "断开连接失败：\(error.localizedDescription)"
+        }
+    }
+
+    func closeAllConnections() async {
+        guard let client = apiClient else { return }
+        do {
+            try await client.closeAllConnections()
+            connections = []
+            model?.notice = Notice(kind: .ok, title: "已断开全部连接", detail: "活跃会话列表已清空。")
+        } catch {
+            errorText = "断开全部连接失败：\(error.localizedDescription)"
+        }
+    }
+
+    func loadRules(silent: Bool = false) async {
+        guard let client = apiClient else { return }
+        if !silent { loading = true }
+        defer { if !silent { loading = false } }
+        do {
+            rules = try await client.fetchRules()
+            rulesLoaded = true
+            errorText = nil
+        } catch {
+            errorText = "读取分流规则失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - 分页 1：代理策略组（统一列表大卡，零行内测速误触）
+
+@MainActor
+private struct ClashProxiesPage: View {
+    @Bindable var store: ClashPanelModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: UI.cardSpacing) {
+                proxiesContent
+            }
+            .padding(.horizontal, UI.pagePadding)
+            .padding(.top, UI.pagedBodyTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
 
     private var filteredGroups: [ClashProxyGroup] {
-        let kw = groupSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !kw.isEmpty else { return groups }
-        return groups.filter {
+        let kw = store.groupSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !kw.isEmpty else { return store.groups }
+        return store.groups.filter {
             $0.name.lowercased().contains(kw) || $0.now.lowercased().contains(kw)
         }
     }
 
     @ViewBuilder
     private var proxiesContent: some View {
-        if !loaded && loading {
-            loadingCard("正在连接控制面板…")
-        } else if groups.isEmpty {
-            emptyCard(icon: "square.stack.3d.up.slash",
-                      title: "未读取到策略组",
-                      subtitle: "请确认 OpenClash 正在运行且控制面板端口可达，然后点右上角刷新。")
+        if !store.loaded && store.loading {
+            clashLoadingCard("正在连接控制面板…")
+        } else if store.groups.isEmpty {
+            clashEmptyCard(icon: "square.stack.3d.up.slash",
+                           title: "未读取到策略组",
+                           subtitle: "请确认 OpenClash 正在运行且控制面板端口可达，然后点右上角刷新。")
         } else {
-            if groups.count > 6 {
-                ClashSearchField(text: $groupSearch, placeholder: "搜索策略组或当前节点")
+            if store.groups.count > 6 {
+                ClashSearchField(text: $store.groupSearch, placeholder: "搜索策略组或当前节点")
                     .cardSurface(horizontal: 12, top: 8, bottom: 8)
             }
 
             let list = filteredGroups
             if list.isEmpty {
-                emptyCard(icon: "magnifyingglass",
-                          title: "没有匹配的策略组",
-                          subtitle: "换个关键词试试。")
+                clashEmptyCard(icon: "magnifyingglass",
+                               title: "没有匹配的策略组",
+                               subtitle: "换个关键词试试。")
             } else {
                 CardPanel("策略组", icon: "square.stack.3d.up", trailing: "\(list.count) 组") {
                     ForEach(Array(list.enumerated()), id: \.element.id) { index, group in
@@ -324,11 +517,11 @@ struct ClashPanelView: View {
 
     /// 策略组单行：左侧组名+中文类型+当前节点，右侧纯展示延迟与箭头（不放测速按钮，彻底零误触）。
     private func proxyGroupRow(_ group: ClashProxyGroup) -> some View {
-        let delay = resolvedDelay(for: group.now)
-        let isTesting = testingGroups.contains(group.name)
+        let delay = store.resolvedDelay(for: group.now)
+        let isTesting = store.testingGroups.contains(group.name)
 
         return Button {
-            selectedGroupName = group.name
+            store.selectedGroupName = group.name
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -388,18 +581,37 @@ struct ClashPanelView: View {
         }
         .buttonStyle(.plain)
     }
+}
 
-    // MARK: - Tab 2：活跃连接（精简控制卡 + 统一列表大卡）
+// MARK: - 分页 2：活跃连接（精简控制卡 + 统一列表大卡）
+
+@MainActor
+private struct ClashConnectionsPage: View {
+    @Bindable var store: ClashPanelModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: UI.cardSpacing) {
+                connectionsContent
+            }
+            .padding(.horizontal, UI.pagePadding)
+            .padding(.top, UI.pagedBodyTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
 
     private var filteredConnections: [ClashConnectionItem] {
-        let kw = connSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base: [ClashConnectionItem] = kw.isEmpty ? connections : connections.filter { item in
+        let kw = store.connSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base: [ClashConnectionItem] = kw.isEmpty ? store.connections : store.connections.filter { item in
             item.displayTarget.lowercased().contains(kw)
                 || item.sourceIP.lowercased().contains(kw)
                 || item.chainSummary.lowercased().contains(kw)
                 || item.ruleSummary.lowercased().contains(kw)
         }
-        switch connSort {
+        switch store.connSort {
         case .traffic:
             return base.sorted { $0.totalBytes > $1.totalBytes }
         case .recent:
@@ -412,7 +624,7 @@ struct ClashPanelView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
                 HStack(spacing: 6) {
-                    Text("\(connections.count)")
+                    Text("\(store.connections.count)")
                         .font(.system(size: 20, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                     Text("条活跃连接")
@@ -425,25 +637,25 @@ struct ClashPanelView: View {
                 HStack(spacing: 10) {
                     HStack(spacing: 3) {
                         Text("↓").foregroundStyle(.blue)
-                        Text(formatBytes(connDownloadTotal))
+                        Text(formatBytes(store.connDownloadTotal))
                     }
                     HStack(spacing: 3) {
                         Text("↑").foregroundStyle(.purple)
-                        Text(formatBytes(connUploadTotal))
+                        Text(formatBytes(store.connUploadTotal))
                     }
                 }
                 .font(.system(size: 12, weight: .medium))
                 .monospacedDigit()
             }
 
-            ClashSearchField(text: $connSearch, placeholder: "搜索域名、IP、来源或策略")
+            ClashSearchField(text: $store.connSearch, placeholder: "搜索域名、IP、来源或策略")
 
             HStack(spacing: 8) {
                 HStack(spacing: 3) {
-                    ForEach(ConnSort.allCases) { item in
-                        let sel = (connSort == item)
+                    ForEach(ClashConnSort.allCases) { item in
+                        let sel = (store.connSort == item)
                         Button {
-                            connSort = item
+                            store.connSort = item
                         } label: {
                             Text(item.title)
                                 .font(.system(size: 12, weight: sel ? .semibold : .medium))
@@ -466,22 +678,22 @@ struct ClashPanelView: View {
                 Spacer(minLength: 4)
 
                 Button {
-                    connPaused.toggle()
-                    if !connPaused {
-                        Task { await loadConnections(silent: true) }
+                    store.connPaused.toggle()
+                    if !store.connPaused {
+                        Task { await store.loadConnections(silent: true) }
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: connPaused ? "play.fill" : "pause.fill")
+                        Image(systemName: store.connPaused ? "play.fill" : "pause.fill")
                             .font(.system(size: 10))
-                        Text(connPaused ? "继续" : "暂停")
+                        Text(store.connPaused ? "继续" : "暂停")
                             .font(.system(size: 12, weight: .medium))
                     }
-                    .foregroundStyle(connPaused ? Color.orange : Color.secondary)
+                    .foregroundStyle(store.connPaused ? Color.orange : Color.secondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(
-                        (connPaused ? Color.orange : Color.primary)
+                        (store.connPaused ? Color.orange : Color.primary)
                             .opacity(colorScheme == .dark ? 0.16 : 0.08),
                         in: Capsule()
                     )
@@ -489,22 +701,22 @@ struct ClashPanelView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    guard !connections.isEmpty else { return }
-                    confirmCloseAll = true
+                    guard !store.connections.isEmpty else { return }
+                    store.confirmCloseAll = true
                 } label: {
                     Text("清空")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(connections.isEmpty ? Color.secondary : Color.red)
+                        .foregroundStyle(store.connections.isEmpty ? Color.secondary : Color.red)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(
-                            (connections.isEmpty ? Color.primary : Color.red)
+                            (store.connections.isEmpty ? Color.primary : Color.red)
                                 .opacity(colorScheme == .dark ? 0.16 : 0.10),
                             in: Capsule()
                         )
                 }
                 .buttonStyle(.plain)
-                .disabled(connections.isEmpty)
+                .disabled(store.connections.isEmpty)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -512,9 +724,9 @@ struct ClashPanelView: View {
 
         let list = filteredConnections
         if list.isEmpty {
-            emptyCard(icon: "link.badge.plus",
-                      title: connections.isEmpty ? "当前没有活跃连接" : "无匹配连接",
-                      subtitle: connections.isEmpty ? "设备产生网络访问后将在此实时显示。" : "尝试更换搜索关键词。")
+            clashEmptyCard(icon: "link.badge.plus",
+                           title: store.connections.isEmpty ? "当前没有活跃连接" : "无匹配连接",
+                           subtitle: store.connections.isEmpty ? "设备产生网络访问后将在此实时显示。" : "尝试更换搜索关键词。")
         } else {
             CardPanel("连接明细", icon: "point.3.connected.trianglepath.dotted", trailing: "\(list.count) 条") {
                 ForEach(Array(list.enumerated()), id: \.element.id) { index, item in
@@ -526,7 +738,7 @@ struct ClashPanelView: View {
     }
 
     private func connectionRow(_ item: ClashConnectionItem) -> some View {
-        let expanded = expandedConnIDs.contains(item.id)
+        let expanded = store.expandedConnIDs.contains(item.id)
         let dark = colorScheme == .dark
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -540,7 +752,7 @@ struct ClashPanelView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 Button {
-                    Task { await closeConnection(id: item.id) }
+                    Task { await store.closeConnection(id: item.id) }
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9.5, weight: .bold))
@@ -636,20 +848,39 @@ struct ClashPanelView: View {
         .onTapGesture {
             withAnimation(.easeInOut(duration: 0.18)) {
                 if expanded {
-                    expandedConnIDs.remove(item.id)
+                    store.expandedConnIDs.remove(item.id)
                 } else {
-                    expandedConnIDs.insert(item.id)
+                    store.expandedConnIDs.insert(item.id)
                 }
             }
         }
     }
+}
 
-    // MARK: - Tab 3：分流规则（精简搜索 + 统一列表大卡）
+// MARK: - 分页 3：分流规则（精简搜索 + 统一列表大卡）
+
+@MainActor
+private struct ClashRulesPage: View {
+    @Bindable var store: ClashPanelModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: UI.cardSpacing) {
+                rulesContent
+            }
+            .padding(.horizontal, UI.pagePadding)
+            .padding(.top, UI.pagedBodyTopPadding)
+            .padding(.bottom, UI.pageBottomPadding)
+            .background(ScrollBounceTuning())
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
 
     private var filteredRules: [ClashRuleItem] {
-        let kw = ruleSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !kw.isEmpty else { return rules }
-        return rules.filter {
+        let kw = store.ruleSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !kw.isEmpty else { return store.rules }
+        return store.rules.filter {
             $0.payload.lowercased().contains(kw)
                 || $0.proxy.lowercased().contains(kw)
                 || $0.type.lowercased().contains(kw)
@@ -658,23 +889,23 @@ struct ClashPanelView: View {
 
     @ViewBuilder
     private var rulesContent: some View {
-        if !rulesLoaded && loading {
-            loadingCard("正在读取分流规则…")
-        } else if rules.isEmpty {
-            emptyCard(icon: "list.bullet.rectangle",
-                      title: "暂无分流规则",
-                      subtitle: "内核当前未上报规则列表。")
+        if !store.rulesLoaded && store.loading {
+            clashLoadingCard("正在读取分流规则…")
+        } else if store.rules.isEmpty {
+            clashEmptyCard(icon: "list.bullet.rectangle",
+                           title: "暂无分流规则",
+                           subtitle: "内核当前未上报规则列表。")
         } else {
-            ClashSearchField(text: $ruleSearch, placeholder: "搜索域名、规则类型或目标策略")
+            ClashSearchField(text: $store.ruleSearch, placeholder: "搜索域名、规则类型或目标策略")
                 .cardSurface(horizontal: 12, top: 8, bottom: 8)
 
             let matched = filteredRules
-            let shown = Array(matched.prefix(ruleDisplayLimit))
+            let shown = Array(matched.prefix(store.ruleDisplayLimit))
 
             if shown.isEmpty {
-                emptyCard(icon: "magnifyingglass",
-                          title: "无匹配规则",
-                          subtitle: "尝试更换搜索关键词。")
+                clashEmptyCard(icon: "magnifyingglass",
+                               title: "无匹配规则",
+                               subtitle: "尝试更换搜索关键词。")
             } else {
                 CardPanel("分流规则", icon: "list.bullet.rectangle", trailing: "\(matched.count) 条") {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { index, rule in
@@ -685,7 +916,7 @@ struct ClashPanelView: View {
                     if matched.count > shown.count {
                         CardRule()
                         Button {
-                            ruleDisplayLimit += 200
+                            store.ruleDisplayLimit += 200
                         } label: {
                             Text("加载更多（剩余 \(matched.count - shown.count) 条）")
                                 .font(.system(size: 13, weight: .semibold))
@@ -733,232 +964,63 @@ struct ClashPanelView: View {
         }
         .padding(.vertical, 9)
     }
+}
 
-    // MARK: - 通用占位卡
+// MARK: - 通用占位卡（三个分页共用）
 
-    private func loadingCard(_ text: String) -> some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small)
-            Text(text)
-                .font(.system(size: 13.5))
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .cardSurface()
+@ViewBuilder
+private func clashLoadingCard(_ text: String) -> some View {
+    HStack(spacing: 10) {
+        ProgressView().controlSize(.small)
+        Text(text)
+            .font(.system(size: 13.5))
+            .foregroundStyle(.secondary)
+        Spacer()
     }
+    .cardSurface()
+}
 
-    private func emptyCard(icon: String, title: String, subtitle: String) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 26))
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.system(size: 15, weight: .semibold))
-            Text(subtitle)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 22)
-        .cardSurface()
+@ViewBuilder
+private func clashEmptyCard(icon: String, title: String, subtitle: String) -> some View {
+    VStack(spacing: 8) {
+        Image(systemName: icon)
+            .font(.system(size: 26))
+            .foregroundStyle(.secondary)
+        Text(title)
+            .font(.system(size: 15, weight: .semibold))
+        Text(subtitle)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
     }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 22)
+    .cardSurface()
+}
 
-    // MARK: - 延迟穿透解析
+// MARK: - 顶部分页枚举（原嵌套在 ClashPanelView 内，拆页后提到文件级）
 
-    private func resolvedDelay(for nodeName: String, depth: Int = 0) -> Int? {
-        guard !nodeName.isEmpty, depth < 5 else { return nil }
-        if let node = nodesByName[nodeName], let d = node.delay {
-            return d
-        }
-        if let subGroup = groups.first(where: { $0.name == nodeName }), !subGroup.now.isEmpty {
-            return resolvedDelay(for: subGroup.now, depth: depth + 1)
-        }
-        return nil
-    }
+private enum ClashPanelTab: String, CaseIterable, Identifiable {
+    case proxies
+    case connections
+    case rules
 
-    // MARK: - 数据加载与控制操作
-
-    private func reloadCurrentTab() async {
-        switch activeTab {
-        case .proxies:
-            await loadProxiesOverview()
-        case .connections:
-            await loadConnections(silent: false)
-        case .rules:
-            await loadRules()
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .proxies: return "代理"
+        case .connections: return "连接"
+        case .rules: return "规则"
         }
     }
+}
 
-    private func loadProxiesOverview() async {
-        guard let client = apiClient else {
-            errorText = "未获取到路由器地址"
-            return
-        }
-        loading = true
-        defer { loading = false }
-        do {
-            let snap = try await client.fetchOverview()
-            groups = snap.groups
-            nodesByName = snap.nodesByName
-            loaded = true
-            errorText = nil
-        } catch {
-            errorText = "连接控制面板失败：\(error.localizedDescription)"
-        }
-    }
+private enum ClashConnSort: String, CaseIterable, Identifiable {
+    case traffic
+    case recent
 
-    private func selectNode(group: String, node: String) async {
-        guard let client = apiClient else { return }
-        do {
-            try await client.selectProxy(group: group, node: node)
-            if let idx = groups.firstIndex(where: { $0.name == group }) {
-                groups[idx].now = node
-            }
-            errorText = nil
-        } catch {
-            errorText = "切换节点失败：\(error.localizedDescription)"
-        }
-    }
-
-    private func startGroupDelayTest(_ group: ClashProxyGroup) {
-        guard let client = apiClient else { return }
-        delayTestTask?.cancel()
-
-        let filteredTargets = group.all.filter { name in
-            guard let node = nodesByName[name] else { return true }
-            return !node.isBuiltin
-        }
-        let targets = filteredTargets.isEmpty ? group.all : filteredTargets
-        delayTestSession = DelayTestSession(
-            groupName: group.name,
-            totalCount: targets.count,
-            completedCount: 0,
-            successCount: 0,
-            timeoutCount: 0,
-            finished: false
-        )
-        testingGroups.insert(group.name)
-
-        delayTestTask = Task {
-            defer { testingGroups.remove(group.name) }
-            let maxConcurrent = 4
-            var nextIndex = 0
-
-            await withTaskGroup(of: (String, Int).self) { taskGroup in
-                let initialCount = min(maxConcurrent, targets.count)
-                for _ in 0..<initialCount {
-                    let name = targets[nextIndex]
-                    nextIndex += 1
-                    taskGroup.addTask {
-                        let ms = await client.testNodeDelay(node: name)
-                        return (name, ms)
-                    }
-                }
-
-                for await (name, ms) in taskGroup {
-                    if Task.isCancelled { break }
-                    if var session = delayTestSession {
-                        session.completedCount += 1
-                        if ms > 0 { session.successCount += 1 }
-                        else { session.timeoutCount += 1 }
-                        delayTestSession = session
-                    }
-                    if var node = nodesByName[name] {
-                        node.delay = ms
-                        nodesByName[name] = node
-                    }
-                    if nextIndex < targets.count && !Task.isCancelled {
-                        let nextName = targets[nextIndex]
-                        nextIndex += 1
-                        taskGroup.addTask {
-                            let nextMs = await client.testNodeDelay(node: nextName)
-                            return (nextName, nextMs)
-                        }
-                    }
-                }
-            }
-
-            guard !Task.isCancelled else { return }
-            delayTestSession?.finished = true
-            try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) {
-                delayTestSession = nil
-            }
-        }
-    }
-
-    private func cancelDelayTest() {
-        delayTestTask?.cancel()
-        delayTestTask = nil
-        if let groupName = delayTestSession?.groupName {
-            testingGroups.remove(groupName)
-        }
-        delayTestSession = nil
-    }
-
-    private func testSingleNodeDelay(_ nodeName: String) async {
-        guard let client = apiClient else { return }
-        testingNodes.insert(nodeName)
-        defer { testingNodes.remove(nodeName) }
-        let ms = await client.testNodeDelay(node: nodeName)
-        if var node = nodesByName[nodeName] {
-            node.delay = ms
-            nodesByName[nodeName] = node
-        }
-    }
-
-    private func loadConnections(silent: Bool) async {
-        guard let client = apiClient else { return }
-        if !silent { loading = true }
-        defer { if !silent { loading = false } }
-        do {
-            let snap = try await client.fetchConnections()
-            connDownloadTotal = snap.downloadTotal
-            connUploadTotal = snap.uploadTotal
-            connections = snap.items
-            if !silent { errorText = nil }
-        } catch {
-            if !silent {
-                errorText = "读取连接列表失败：\(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func closeConnection(id: String) async {
-        guard let client = apiClient else { return }
-        do {
-            try await client.closeConnection(id: id)
-            connections.removeAll { $0.id == id }
-        } catch {
-            errorText = "断开连接失败：\(error.localizedDescription)"
-        }
-    }
-
-    private func closeAllConnections() async {
-        guard let client = apiClient else { return }
-        do {
-            try await client.closeAllConnections()
-            connections = []
-            model.notice = Notice(kind: .ok, title: "已断开全部连接", detail: "活跃会话列表已清空。")
-        } catch {
-            errorText = "断开全部连接失败：\(error.localizedDescription)"
-        }
-    }
-
-    private func loadRules(silent: Bool = false) async {
-        guard let client = apiClient else { return }
-        if !silent { loading = true }
-        defer { if !silent { loading = false } }
-        do {
-            rules = try await client.fetchRules()
-            rulesLoaded = true
-            errorText = nil
-        } catch {
-            errorText = "读取分流规则失败：\(error.localizedDescription)"
-        }
-    }
+    var id: String { rawValue }
+    var title: String { self == .traffic ? "按流量" : "按最新" }
 }
 
 // MARK: - 独立策略组节点二级页（全屏清晰视野 + 明确测速按钮 + 零误触）
