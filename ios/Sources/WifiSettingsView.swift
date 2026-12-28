@@ -67,6 +67,7 @@ enum WifiNetTab: String, CaseIterable, Identifiable {
 
 struct WifiSettingsView: View {
     @Environment(AppModel.self) private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
 
     /// 当前停在哪一页。顶栏点按和左右滑动共用这一个值。
     @State private var tab: WifiNetTab = .main
@@ -150,7 +151,7 @@ struct WifiSettingsView: View {
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
-                    .pagedLeadingBack(isAtLeading: tab == .main)
+                    .pagedLeadingBack(isAtLeading: tab == .main, onFallbackBack: { dismiss() })
                 }
             }
         }

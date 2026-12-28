@@ -10,6 +10,7 @@ import SwiftUI
 struct UplinkSettingsView: View {
     @Environment(AppModel.self) private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
     @Namespace private var modeIndicator
 
     @State private var mode: UplinkMode = .repeater
@@ -52,7 +53,7 @@ struct UplinkSettingsView: View {
                 cellularPage.tag(UplinkMode.cellular)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .pagedLeadingBack(isAtLeading: mode == .wired)
+            .pagedLeadingBack(isAtLeading: mode == .wired, onFallbackBack: { dismiss() })
         }
         .themedScrollBackground()
         .primaryButtons()

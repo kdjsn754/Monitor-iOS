@@ -101,125 +101,220 @@ private final class BounceTuningView: UIView {
     }
 }
 
-// MARK: - 分页二级页原生右滑返回协调（v4.3.1；替代 v4.2.8 的自造 pan + 手动 pop）
+// MARK: - 分页二级页原生右滑返回（v4.3.2）
+//
+// 目标（用户原话：「二级页可以在屏幕中间通过手势左右切页面，但是到了最左边的页面
+// 使用原生的中间向右滑就可以返回上级页」）：
+// - 非最左页：左右拖 = 分页滚动，向右拖回上一页签，不退出页面；
+// - 最左页：向左拖 = 翻到下一页签；**向右拖** = 系统原生的交互式返回（跟手、可取消）；
+// - 屏幕左边缘右滑：始终是系统边缘返回（`interactivePopGestureRecognizer`）。
+//
+// 为什么 v4.3.1 没生效、v4.3.2 必须加一个「闸门」(gate)：
+// - iOS 26 的 `TabView(.page)` 底层是横向 `UIScrollView`。系统的内容区右滑返回
+//   （`interactiveContentPopGestureRecognizer`）在分页滚动视图的 pan 仍处于可识别状态时
+//   不会接手；光让「分页 pan 等系统返回失败」是反的 —— 结果两边都不动。
+// - v4.3.2 照运行时验证过的做法（Lightlist 的 `PagerBackSwipeGestureRecognizer`）：
+//   在分页滚动视图上加一个只认「最左页 + 向右水平拖」的闸门 pan，让分页滚动视图自己的 pan
+//   以及页内其它 pan/swipe 都 `require(toFail: 闸门)`。
+//   闸门一起手 → 分页 pan 立刻失败、手指不会带着分页回弹；闸门与系统内容返回手势
+//   `shouldRecognizeSimultaneouslyWith = true` → 系统原生交互式返回接管，跟手推回上一页。
+// - 兜底：如果系统内容返回手势这次没有接手（`transitionCoordinator == nil`），松手时调
+//   SwiftUI 的 `dismiss()`（由调用方传入 `@Environment(\.dismiss)`），保证一定能返回，
+//   并且走 SwiftUI 自己的导航状态，不会让 `.navigationDestination(isPresented:)` 卡死。
+// - 非最左页把系统内容返回手势 `isEnabled = false`（只在栈顶 + 非最左页时关），
+//   防止在第二页向右拖回上一页签时被系统当成退出页面；被更深一层页面盖住或离屏时恢复默认。
+//
+// 历史：v4.2.8 自建 pan + 手写阈值 + 手动 `popViewController`，不跟手、容易误触、绕过
+// SwiftUI 状态，已整段删除；v4.3.1 只设了失败依赖没有闸门，最左页右滑没反应。别再走回去。
 
-/// iOS 26 的 `UINavigationController` 自带两套返回手势：
-/// - `interactivePopGestureRecognizer`：只在屏幕左边缘起手；
-/// - `interactiveContentPopGestureRecognizer`：内容区任意位置右滑，系统原生交互式返回（跟手、可取消，
-///   并且会正确地把 SwiftUI 的导航状态一起退栈）。
-///
-/// `TabView(.page)` 底下的横向分页 `UIScrollView` 会把内容区右滑全部吃掉，所以这里只做协调、
-/// 不自己识别手势、也不直接调 `popViewController`：
-/// 1. 让分页滚动视图的 pan 等系统的返回手势失败（`require(toFail:)`），返回手势优先；
-/// 2. 只有处在最左页（`isAtLeading == true`）时才放开系统内容区返回手势；在其它页把它禁用，
-///    否则从第 2/3 页向右滑想翻回上一页时，会被系统直接当成返回上级页。
-///
-/// v4.2.8 曾自建 `UIPanGestureRecognizer` + 手动 `popViewController(animated:)`：
-/// 不跟手（拖到阈值就整页弹走）、绕过 SwiftUI 的 `isPresented` 状态、页内横向控件会被误判成返回，
-/// 已整段删除，别再写回去。
 extension View {
-    /// 挂在带 `TabView(.page)` 的二级页分页容器上，`isAtLeading` 传「当前是否停在最左边那一页」。
-    func pagedLeadingBack(isAtLeading: Bool) -> some View {
-        background(PagedLeadingBackBridge(isAtLeading: isAtLeading))
+    /// 挂在带 `TabView(.page)` 的二级页分页容器上。
+    /// - Parameters:
+    ///   - isAtLeading: 当前是否停在最左边那一页。
+    ///   - onFallbackBack: 系统原生交互式返回没有接手时的兜底返回（传 `dismiss()`）。
+    func pagedLeadingBack(isAtLeading: Bool, onFallbackBack: @escaping () -> Void) -> some View {
+        background(PagedLeadingBackBridge(isAtLeading: isAtLeading, onFallbackBack: onFallbackBack))
     }
 }
 
 struct PagedLeadingBackBridge: UIViewRepresentable {
     let isAtLeading: Bool
+    let onFallbackBack: () -> Void
 
     func makeUIView(context: Context) -> UIView {
         let view = PagedLeadingBackProbeView(frame: .zero)
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
-        view.isAtLeading = isAtLeading
+        view.onFallbackBack = onFallbackBack
+        view.setAtLeading(isAtLeading)
         return view
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
         guard let probe = uiView as? PagedLeadingBackProbeView else { return }
-        probe.isAtLeading = isAtLeading
-        probe.attachIfNeeded()
-        probe.syncContentPop()
+        probe.onFallbackBack = onFallbackBack
+        probe.setAtLeading(isAtLeading)
     }
 }
 
-/// 背景探针：只建立手势依赖和开关系统手势，自身不识别任何手势。
 private final class PagedLeadingBackProbeView: UIView {
-    var isAtLeading: Bool = true
+    var onFallbackBack: (() -> Void)?
 
-    private weak var attachedScroll: UIScrollView?
-    private weak var cachedNav: UINavigationController?
-    private weak var contentPop: UIGestureRecognizer?
-    private var didWire = false
+    private var atLeading = true
+    private weak var nav: UINavigationController?
+    private weak var pager: UIScrollView?
+    private var gate: LeadingPageBackGate?
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
-            detach()
+            teardown()
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.attachIfNeeded()
-                self?.syncContentPop()
+                self?.sync()
             }
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        attachIfNeeded()
-        if window != nil { syncContentPop() }
+        guard window != nil else { return }
+        sync()
     }
 
     deinit {
-        detach()
+        teardown()
     }
 
-    /// 找到分页滚动视图和导航控制器，建立手势失败依赖（每个探针只做一次）。
-    func attachIfNeeded() {
-        guard window != nil, !didWire else { return }
-        if cachedNav == nil { cachedNav = findNavigationController() }
-        if attachedScroll == nil { attachedScroll = findPagingScrollView() }
-        guard let nav = cachedNav, let scroll = attachedScroll else { return }
+    func setAtLeading(_ value: Bool) {
+        atLeading = value
+        gate?.isAtLeading = value
+        guard window != nil else { return }
+        sync()
+    }
+
+    /// 一次完整的对账：找导航控制器 → 找栈顶的 TabView 分页滚动视图 → 保证闸门已挂上 →
+    /// 按「栈顶 + 最左页」开关系统内容区返回手势。可反复调用，全部是幂等的。
+    private func sync() {
+        guard window != nil else { return }
+        if nav == nil || nav?.view.window == nil {
+            let found = findNavigationController()
+            if nav !== found {
+                if let old = nav { NotificationCenter.default.removeObserver(self, name: UINavigationController.didShowViewControllerNotification, object: old) }
+                nav = found
+                if let found {
+                    NotificationCenter.default.addObserver(
+                        self,
+                        selector: #selector(handleNavDidShow),
+                        name: UINavigationController.didShowViewControllerNotification,
+                        object: found
+                    )
+                }
+            }
+        }
+        guard let nav else { return }
+
+        guard isOnTop(of: nav) else {
+            // 被更深一层页面盖住或正在离场：恢复系统默认，别影响其它页面的右滑返回
+            restoreSystemContentPop()
+            return
+        }
+
+        if let pager = pager, pager.window == nil || pager.superview == nil {
+            self.pager = nil
+        }
+        if pager == nil {
+            pager = findPagingScrollView(in: nav.topViewController?.view ?? nav.view)
+        }
+        if let scroll = pager, gate?.view !== scroll {
+            wire(scroll: scroll, nav: nav)
+        }
+
+        if let content = nav.interactiveContentPopGestureRecognizer {
+            let shouldEnable = atLeading
+            if content.isEnabled != shouldEnable { content.isEnabled = shouldEnable }
+        }
+    }
+
+    @objc private func handleNavDidShow(_ notification: Notification) {
+        sync()
+    }
+
+    /// 给分页滚动视图挂闸门，并让分页自己的 pan 与页内其它 pan/swipe 等闸门失败。
+    private func wire(scroll: UIScrollView, nav: UINavigationController) {
+        if let old = gate {
+            old.view?.removeGestureRecognizer(old)
+        }
+        let g = LeadingPageBackGate(target: nil, action: nil)
+        g.isAtLeading = atLeading
+        g.pager = scroll
+        g.navigation = nav
+        g.onFallbackPop = { [weak self] in
+            guard let self else { return }
+            if self.nav?.transitionCoordinator == nil {
+                self.onFallbackBack?()
+            }
+        }
+        scroll.addGestureRecognizer(g)
+        gate = g
 
         // 屏幕左边缘的系统返回优先于分页拖动
         if let edgePop = nav.interactivePopGestureRecognizer {
             scroll.panGestureRecognizer.require(toFail: edgePop)
         }
-        // 内容区右滑的系统返回优先于分页拖动：
-        // 向右滑时系统返回先进入识别；向左滑时它立刻失败，分页照常翻下一页。
-        if let content = nav.interactiveContentPopGestureRecognizer {
-            scroll.panGestureRecognizer.require(toFail: content)
-            contentPop = content
+        // 内容区右滑的系统返回也优先于分页拖动（闸门失败时由它接手）
+        if let contentPop = nav.interactiveContentPopGestureRecognizer {
+            scroll.panGestureRecognizer.require(toFail: contentPop)
         }
-        didWire = true
-    }
-
-    /// 按「本页在栈顶 + 是否最左页」同步系统内容区返回手势的开关。
-    func syncContentPop() {
-        guard let content = contentPop ?? cachedNav?.interactiveContentPopGestureRecognizer else { return }
-        contentPop = content
-        guard window != nil, isOnTop else {
-            // 本页被更深一层覆盖或已离屏：恢复系统默认开启，别影响导航栈里其它页面
-            if !content.isEnabled { content.isEnabled = true }
-            return
+        // 关键：分页自己的 pan（以及页内其它 pan/swipe）必须先等闸门失败。
+        // 最左页向右拖时闸门起手 → 分页 pan 立刻失败；其它方向闸门立刻失败 → 分页照常。
+        scroll.panGestureRecognizer.require(toFail: g)
+        for rec in scroll.gestureRecognizers ?? [] {
+            guard rec !== g, rec !== scroll.panGestureRecognizer else { continue }
+            if rec is UIPanGestureRecognizer || rec is UISwipeGestureRecognizer {
+                rec.require(toFail: g)
+            }
         }
-        let shouldEnable = isAtLeading
-        if content.isEnabled != shouldEnable { content.isEnabled = shouldEnable }
     }
 
-    /// 本页是否正处在导航栈顶（被 push 出下一层时探针可能还短暂留在窗口里）。
-    private var isOnTop: Bool {
-        guard let nav = cachedNav ?? findNavigationController() else { return false }
-        guard let topView = nav.topViewController?.view, topView.window != nil else { return false }
-        return isDescendant(of: topView)
+    private func teardown() {
+        if let old = nav {
+            NotificationCenter.default.removeObserver(self, name: UINavigationController.didShowViewControllerNotification, object: old)
+        }
+        if let g = gate {
+            g.view?.removeGestureRecognizer(g)
+        }
+        gate = nil
+        pager = nil
+        restoreSystemContentPop()
+        nav = nil
     }
 
-    private func detach() {
-        if let content = contentPop, !content.isEnabled { content.isEnabled = true }
-        contentPop = nil
-        attachedScroll = nil
-        cachedNav = nil
-        didWire = false
+    private func restoreSystemContentPop() {
+        if let content = nav?.interactiveContentPopGestureRecognizer, !content.isEnabled {
+            content.isEnabled = true
+        }
+    }
+
+    /// 本页是否处在导航栈顶（被更深一层 push 覆盖时探针可能还短暂留在窗口里）。
+    private func isOnTop(of nav: UINavigationController) -> Bool {
+        guard let top = nav.topViewController, let topView = top.view, topView.window != nil else { return false }
+        if isDescendant(of: topView) { return true }
+        // SwiftUI 可能把探针放在子 hosting controller 里：沿响应链按 VC 归属再确认一次
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let vc = current as? UIViewController {
+                if vc === top { return true }
+                if let view = vc.view, view.isDescendant(of: topView) { return true }
+                var parent = vc.parent
+                while let p = parent {
+                    if p === top { return true }
+                    parent = p.parent
+                }
+            }
+            responder = current.next
+        }
+        return false
     }
 
     // MARK: - 视图树查找
@@ -234,21 +329,124 @@ private final class PagedLeadingBackProbeView: UIView {
         return nil
     }
 
-    private func findPagingScrollView() -> UIScrollView? {
-        guard let root = superview else { return nil }
-        return searchPagingScroll(in: root, depth: 0)
-    }
-
-    private func searchPagingScroll(in view: UIView, depth: Int) -> UIScrollView? {
-        guard depth < 12 else { return nil }
-        if let scroll = view as? UIScrollView, scroll.isPagingEnabled, !(scroll is UITextView) {
+    /// 取栈顶页面视图树里**最外层**的分页滚动视图（`TabView(.page)` 自己的横向滚动容器）。
+    private func findPagingScrollView(in root: UIView) -> UIScrollView? {
+        if let scroll = root as? UIScrollView, scroll.isPagingEnabled, !(scroll is UITextView) {
             return scroll
         }
-        for sub in view.subviews {
-            if let hit = searchPagingScroll(in: sub, depth: depth + 1) {
-                return hit
-            }
+        for sub in root.subviews {
+            if let hit = findPagingScrollView(in: sub) { return hit }
         }
         return nil
+    }
+}
+
+/// 闸门：一个只认「最左页 + 向右水平拖」的 pan。
+/// 它不负责转场，只负责在起手时把分页滚动视图的 pan 顶失败，
+/// 让系统内容区右滑返回（或兜底 `dismiss()`）接手。
+private final class LeadingPageBackGate: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    var isAtLeading = true
+    weak var pager: UIScrollView?
+    weak var navigation: UINavigationController?
+    var onFallbackPop: (() -> Void)?
+
+    /// 屏幕左边缘留给系统边缘返回，闸门不抢这一段起手的触摸。
+    private static let systemEdgeLeadingWidth: CGFloat = 24
+    private var pendingFallbackPop = false
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        delegate = self
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        addTarget(self, action: #selector(handlePan))
+    }
+
+    @objc private func handlePan() {
+        switch state {
+        case .began:
+            pendingFallbackPop = false
+            // 等一轮主循环：系统内容区返回若已接手交互式返回，transitionCoordinator 会非空
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard self.state == .began || self.state == .changed else { return }
+                if self.navigation?.transitionCoordinator == nil {
+                    self.pendingFallbackPop = true
+                }
+            }
+        case .ended:
+            if pendingFallbackPop, let nav = navigation, nav.transitionCoordinator == nil {
+                let t = translation(in: view)
+                let v = velocity(in: view)
+                if t.x > 56 || (t.x > 24 && v.x > 380) {
+                    pendingFallbackPop = false
+                    onFallbackPop?()
+                }
+            }
+            pendingFallbackPop = false
+        case .cancelled, .failed:
+            pendingFallbackPop = false
+        default:
+            break
+        }
+    }
+
+    // MARK: - UIGestureRecognizerDelegate
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === self else { return true }
+        guard isAtLeading,
+              let pager = pager ?? (view as? UIScrollView),
+              let nav = navigation,
+              nav.viewControllers.count > 1,
+              nav.transitionCoordinator == nil,
+              !pager.isDecelerating,
+              !pager.isDragging
+        else { return false }
+
+        // 必须停在最左页（以滚动位置为准，状态值只做兜底）
+        let minX = -pager.adjustedContentInset.left
+        guard pager.contentOffset.x <= minX + 1.5 else { return false }
+
+        let t = translation(in: pager)
+        let v = velocity(in: pager)
+        let vx = abs(v.x) > 0.5 ? v.x : t.x
+        let vy = abs(v.x) > 0.5 ? v.y : t.y
+        guard vx > 0, abs(vx) > abs(vy) * 0.9 else { return false }
+        return true
+    }
+
+    /// 只接普通内容区域的触摸：
+    /// - 屏幕左边缘留给系统边缘返回；
+    /// - 开关/滑块/输入框等 `UIControl`、文本视图让给控件自己；
+    /// - 页内嵌套的横向可滚动容器（如横向 chip 条）让给它自己。
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === self else { return true }
+        let windowPoint = touch.location(in: nil)
+        if windowPoint.x <= Self.systemEdgeLeadingWidth { return false }
+        let pagerView = pager ?? view
+        var node = touch.view
+        while let current = node, current !== pagerView {
+            if current is UIControl || current is UITextView || current is UITextField { return false }
+            if let scroll = current as? UIScrollView, scroll !== pagerView {
+                if scroll.contentSize.width > scroll.bounds.width + 1 || scroll.alwaysBounceHorizontal {
+                    return false
+                }
+            }
+            node = current.superview
+        }
+        return true
+    }
+
+    /// 与系统内容区右滑返回同时识别：闸门起手让分页 pan 失败，系统返回照常驱动跟手转场。
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === self else { return false }
+        if otherGestureRecognizer === navigation?.interactiveContentPopGestureRecognizer { return true }
+        if otherGestureRecognizer === navigation?.interactivePopGestureRecognizer { return true }
+        return false
     }
 }

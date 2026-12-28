@@ -11,6 +11,7 @@ import UIKit
 struct ClashPanelView: View {
     @Environment(AppModel.self) private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
 
     private enum PanelTab: String, CaseIterable, Identifiable {
         case proxies
@@ -125,7 +126,7 @@ struct ClashPanelView: View {
                 .tag(PanelTab.rules)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .pagedLeadingBack(isAtLeading: activeTab == .proxies)
+            .pagedLeadingBack(isAtLeading: activeTab == .proxies, onFallbackBack: { dismiss() })
         }
         .themedScrollBackground()
         .primaryButtons()

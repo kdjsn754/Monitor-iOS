@@ -871,6 +871,7 @@ private enum SubscriptionEditorTarget: Identifiable, Hashable {
 private struct ProxyConfigCenterView: View {
     @Environment(AppModel.self) private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
 
     @State private var tab: ProxyConfigTab
     @State private var editorTarget: SubscriptionEditorTarget?
@@ -939,7 +940,7 @@ private struct ProxyConfigCenterView: View {
                 .tag(ProxyConfigTab.subscriptions)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .pagedLeadingBack(isAtLeading: tab == .configs)
+            .pagedLeadingBack(isAtLeading: tab == .configs, onFallbackBack: { dismiss() })
         }
         .themedScrollBackground()
         .primaryButtons()
