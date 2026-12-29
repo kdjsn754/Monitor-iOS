@@ -125,10 +125,16 @@ struct ClashPanelView: View {
                     await store.loadProxiesOverview()
                 }
             case .connections:
+                // 首次进入（还没成功加载过）先标加载中，避免等转场动画期间闪一下「当前没有活跃连接」空态
+                if !store.connectionsLoaded { store.connectionsLoading = true }
                 // 先等分页转场动画走完再拉数据，避免请求在动画期间返回、触发列表重排掉帧
                 try? await Task.sleep(for: .milliseconds(260))
-                if Task.isCancelled || activeTab != .connections { return }
+                if Task.isCancelled || activeTab != .connections {
+                    store.connectionsLoading = false
+                    return
+                }
                 await store.loadConnections(silent: true)
+                store.connectionsLoading = false
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
                     if Task.isCancelled || activeTab != .connections { break }
@@ -138,8 +144,12 @@ struct ClashPanelView: View {
                 }
             case .rules:
                 if !store.rulesLoaded {
+                    store.rulesLoading = true
                     try? await Task.sleep(for: .milliseconds(260))
-                    if Task.isCancelled || activeTab != .rules { return }
+                    if Task.isCancelled || activeTab != .rules {
+                        store.rulesLoading = false
+                        return
+                    }
                     await store.loadRules(silent: true)
                 }
             }
@@ -235,6 +245,10 @@ private final class ClashPanelModel {
     // 公共
     var loading = false
     var loaded = false
+    /// 连接页 / 规则页首次加载中（页面内显示加载卡用；不驱动顶栏刷新按钮，避免切页时按钮闪动）
+    var connectionsLoading = false
+    var connectionsLoaded = false
+    var rulesLoading = false
     var errorText: String?
 
     private var apiClient: ClashAPIClient? {
@@ -323,8 +337,7 @@ private final class ClashPanelModel {
             completedCount: 0,
             successCount: 0,
             timeoutCount: 0,
-            finished: false,
-            indeterminate: true
+            finished: false
         )
         testingGroups.insert(group.name)
 
@@ -337,25 +350,12 @@ private final class ClashPanelModel {
                 }
             }
 
-            // 1) 首选：让内核一次性并发测完整组（Mihomo /group/{name}/delay，一个请求，耗时约等于单个节点超时）
-            let bulk = await client.testGroupDelay(node: groupName, timeoutMs: 5000)
-            if Task.isCancelled || delayTestToken != token { return }
-
-            if let bulk, targets.contains(where: { bulk[$0] != nil }) {
-                applyBulkDelayResults(bulk, targets: targets)
-            } else {
-                // 2) 内核不支持该接口或请求失败：退化为逐节点并发（8 路滚动补位）
-                if var session = delayTestSession {
-                    session.indeterminate = false
-                    delayTestSession = session
-                }
-                await runNodeByNodeDelayTest(client: client, targets: targets, token: token)
-            }
+            // 逐节点并发测速（10 路滚动补位）：每测完一个节点就回写延迟并推进进度条
+            await runNodeByNodeDelayTest(client: client, targets: targets, token: token)
 
             guard !Task.isCancelled, delayTestToken == token else { return }
             if var session = delayTestSession {
                 session.finished = true
-                session.indeterminate = false
                 delayTestSession = session
             }
             try? await Task.sleep(for: .milliseconds(900))
@@ -368,32 +368,9 @@ private final class ClashPanelModel {
         }
     }
 
-    /// 把整组测速结果一次性写回（只改一次 nodesByName / delayTestSession，避免逐行重算）。
-    private func applyBulkDelayResults(_ results: [String: Int], targets: [String]) {
-        var dict = nodesByName
-        var success = 0
-        var timeout = 0
-        for name in targets {
-            let ms = max(results[name] ?? 0, 0)
-            if ms > 0 { success += 1 } else { timeout += 1 }
-            if var node = dict[name] {
-                node.delay = ms
-                dict[name] = node
-            }
-        }
-        nodesByName = dict
-        if var session = delayTestSession {
-            session.completedCount = targets.count
-            session.successCount = success
-            session.timeoutCount = timeout
-            session.indeterminate = false
-            delayTestSession = session
-        }
-    }
-
-    /// 逐节点并发测速（退化路径）：8 路并发、滚动补位，每完成一个立刻刷新进度与节点延迟。
+    /// 逐节点并发测速：10 路并发、滚动补位，每完成一个立刻刷新进度与节点延迟。
     private func runNodeByNodeDelayTest(client: ClashAPIClient, targets: [String], token: Int) async {
-        let maxConcurrent = 8
+        let maxConcurrent = 10
         var nextIndex = 0
 
         await withTaskGroup(of: (String, Int).self) { taskGroup in
@@ -464,6 +441,7 @@ private final class ClashPanelModel {
             connDownloadTotal = snap.downloadTotal
             connUploadTotal = snap.uploadTotal
             connections = snap.items
+            connectionsLoaded = true
             if !silent { errorText = nil }
         } catch {
             if !silent {
@@ -496,7 +474,11 @@ private final class ClashPanelModel {
     func loadRules(silent: Bool = false) async {
         guard let client = apiClient else { return }
         if !silent { loading = true }
-        defer { if !silent { loading = false } }
+        rulesLoading = true
+        defer {
+            rulesLoading = false
+            if !silent { loading = false }
+        }
         do {
             rules = try await client.fetchRules()
             rulesLoaded = true
@@ -537,7 +519,8 @@ private struct ClashProxiesPage: View {
 
     @ViewBuilder
     private var proxiesContent: some View {
-        if !store.loaded && store.loading {
+        if store.groups.isEmpty && !store.loaded && (store.loading || store.errorText == nil) {
+            // 首次进入（含延迟 100ms 拉取、等待刷新完成）统一显示加载卡，不再先闪「未读取到策略组」
             clashLoadingCard("正在连接控制面板…")
         } else if store.groups.isEmpty {
             clashEmptyCard(icon: "square.stack.3d.up.slash",
@@ -773,7 +756,9 @@ private struct ClashConnectionsPage: View {
         .cardSurface()
 
         let list = filteredConnections
-        if list.isEmpty {
+        if store.connections.isEmpty && !store.connectionsLoaded && store.connectionsLoading {
+            clashLoadingCard("正在读取活跃连接…")
+        } else if list.isEmpty {
             clashEmptyCard(icon: "link.badge.plus",
                            title: store.connections.isEmpty ? "当前没有活跃连接" : "无匹配连接",
                            subtitle: store.connections.isEmpty ? "设备产生网络访问后将在此实时显示。" : "尝试更换搜索关键词。")
@@ -939,7 +924,8 @@ private struct ClashRulesPage: View {
 
     @ViewBuilder
     private var rulesContent: some View {
-        if !store.rulesLoaded && store.loading {
+        if store.rules.isEmpty && !store.rulesLoaded && store.rulesLoading {
+            // 首次进入（含转场等待）显示加载卡，不再先闪「暂无分流规则」
             clashLoadingCard("正在读取分流规则…")
         } else if store.rules.isEmpty {
             clashEmptyCard(icon: "list.bullet.rectangle",
@@ -1280,27 +1266,16 @@ private struct ClashGroupDetailView: View {
                 let total = max(session.totalCount, 1)
                 let completed = min(session.completedCount, total)
                 VStack(alignment: .leading, spacing: 5) {
-                    if session.indeterminate && !session.finished {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini)
-                            Text("正在测速 · 共 \(session.totalCount) 个节点…")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            Spacer(minLength: 0)
-                        }
-                    } else {
-                        ProgressView(value: Double(completed), total: Double(total))
-                            .tint(session.finished ? .green : .blue)
-                        HStack {
-                            Text(session.finished
-                                 ? "测速完成 · 可用 \(session.successCount) · 超时 \(session.timeoutCount)"
-                                 : "正在测速 \(completed)/\(total)…")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            Spacer()
-                        }
+                    ProgressView(value: Double(completed), total: Double(total))
+                        .tint(session.finished ? .green : .blue)
+                    HStack {
+                        Text(session.finished
+                             ? "测速完成 · 可用 \(session.successCount) · 超时 \(session.timeoutCount)"
+                             : "正在测速 \(completed)/\(total)…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Spacer()
                     }
                 }
                 .padding(.top, 2)
@@ -1436,8 +1411,6 @@ private struct DelayTestSession: Equatable {
     var successCount: Int
     var timeoutCount: Int
     var finished = false
-    /// true = 整组并发请求阶段：进度不可逐个跳，界面显示加载指示（不分步显示进度条）
-    var indeterminate = false
 }
 
 private struct ClashProxyGroup: Identifiable, Equatable {
@@ -1566,7 +1539,7 @@ private struct ClashAPIClient {
         cfg.timeoutIntervalForResource = 15
         cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // 默认每主机 6 条连接，逐节点测速 8 路并发会排队；放宽到 12
+        // 默认每主机 6 条连接，逐节点测速 10 路并发会排队；放宽到 12
         cfg.httpMaximumConnectionsPerHost = 12
         return URLSession(configuration: cfg)
     }()
@@ -1721,27 +1694,6 @@ private struct ClashAPIClient {
     func selectProxy(group: String, node: String) async throws {
         let seg = encodeSegment(group)
         _ = try await request(path: "/proxies/\(seg)", method: "PUT", jsonBody: ["name": node])
-    }
-
-    /// 一次性测整组（Mihomo `GET /group/{name}/delay`：内核并发测所有成员，总耗时约等于单个节点超时）。
-    /// 返回节点名 → 延迟毫秒（0/缺失 = 超时）；返回 nil 表示内核不支持（非 Meta 内核/老版本）或请求失败，由调用方退化逐节点。
-    func testGroupDelay(node group: String, timeoutMs: Int = 5000) async -> [String: Int]? {
-        let seg = encodeSegment(group)
-        let query = [
-            URLQueryItem(name: "timeout", value: "\(timeoutMs)"),
-            URLQueryItem(name: "url", value: Self.testURL)
-        ]
-        let httpTimeout = TimeInterval(timeoutMs) / 1000 + 3
-        guard let (data, _) = try? await request(path: "/group/\(seg)/delay", query: query, timeout: httpTimeout),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        var out: [String: Int] = [:]
-        for (k, v) in obj {
-            if let n = v as? Int { out[k] = n }
-            else if let n = v as? NSNumber { out[k] = n.intValue }
-        }
-        return out.isEmpty ? nil : out
     }
 
     func testNodeDelay(node: String) async -> Int {
