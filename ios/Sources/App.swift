@@ -15,6 +15,8 @@ struct OpenWrtMonitorApp: App {
         UserDefaults.standard.set(["zh-Hans"], forKey: "AppleLanguages")
         UIScrollView.appearance().showsVerticalScrollIndicator = false
         UIScrollView.appearance().showsHorizontalScrollIndicator = false
+        // v4.3.8：U 盘预览 / 导出 / 缩略图缓存合计超过 500 MB 时后台删最旧的，无界面提示。
+        USBCacheTrimmer.scheduleTrim()
     }
 
     var body: some Scene {
@@ -182,6 +184,8 @@ struct RootView: View {
                 // 先记下离开时刻：回前台要据此判断「探旧会话」还是直接重连（v3.3.8）。
                 model.markBackgrounded()
                 model.pausePolling()
+                // v4.3.8：退后台时再按 500 MB 上限静默清一次 U 盘本地缓存（此时没有正在看的预览）。
+                USBCacheTrimmer.scheduleTrim()
             default:
                 break
             }

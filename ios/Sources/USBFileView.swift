@@ -361,6 +361,7 @@ private final class USBThumbnailCache {
         }
         let url = diskURL(forKey: key)
         if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
+            USBCacheTrimmer.touch(url)
             let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
             memory.setObject(img, forKey: key as NSString, cost: cost)
             return img
@@ -1498,6 +1499,7 @@ struct USBFileView: View {
         let cachedURL = itemDir.appendingPathComponent(safeName)
 
         if let cached = try? Data(contentsOf: cachedURL), !cached.isEmpty {
+            USBCacheTrimmer.touch(cachedURL)
             return cached
         }
 
@@ -1515,6 +1517,7 @@ struct USBFileView: View {
 
         try? FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
         try? plain.write(to: cachedURL, options: .atomic)
+        USBCacheTrimmer.scheduleTrim(protecting: itemDir)
         return plain
     }
 
@@ -1523,6 +1526,7 @@ struct USBFileView: View {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(fileName.replacingOccurrences(of: "/", with: "_"))
         try? data.write(to: url, options: .atomic)
+        USBCacheTrimmer.scheduleTrim(protecting: url)
         USBSharePresenter.present([url], subject: subject)
     }
 
@@ -1675,6 +1679,8 @@ struct USBFileView: View {
                     continue
                 }
             }
+            // 本轮缩略图落盘结束后按 500 MB 上限清理一次最旧的缓存（后台静默，不阻塞界面）。
+            USBCacheTrimmer.scheduleTrim()
         }
     }
 
@@ -1692,10 +1698,13 @@ struct USBFileView: View {
         // 若本地缓存已存在非空解密文件，直接 0ms 复用
         if let attrs = try? FileManager.default.attributesOfItem(atPath: finalURL.path),
            let sz = attrs[.size] as? Int64, sz > 0 {
+            USBCacheTrimmer.touch(finalURL)
             return finalURL
         }
 
         let rawURL = itemDir.appendingPathComponent("raw-\(UUID().uuidString)")
+        // 下载被取消 / 失败时也不留下半截 raw 文件（v4.3.8）。
+        defer { try? FileManager.default.removeItem(at: rawURL) }
 
         transfer = USBTransferState(
             title: title,
@@ -1731,6 +1740,8 @@ struct USBFileView: View {
             try USBAGW1Crypto.decryptFileIfNeeded(source: rawURL, destination: finalURL, key: key)
         }.value
         try? FileManager.default.removeItem(at: rawURL)
+        // 新文件已落盘：超过 500 MB 上限时后台从最旧的缓存删起（刚写入的目录不删）。
+        USBCacheTrimmer.scheduleTrim(protecting: itemDir)
 
         if let realExt = result.ext, !realExt.isEmpty,
            (finalURL.pathExtension).isEmpty {
