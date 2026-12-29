@@ -231,6 +231,8 @@ private final class ClashPanelModel {
     var testingNodes: Set<String> = []
     var delayTestSession: DelayTestSession?
     @ObservationIgnored private var delayTestTask: Task<Void, Never>?
+    /// 每次开始/取消测速自增；旧任务收尾时凭它判断自己是否仍是「当前测速」，避免把新测速的状态抹掉。
+    @ObservationIgnored private var delayTestToken = 0
 
     // 连接页
     var connections: [ClashConnectionItem] = []
@@ -318,69 +320,133 @@ private final class ClashPanelModel {
     }
 
     func startGroupDelayTest(_ group: ClashProxyGroup) {
-        guard let client = apiClient else { return }
+        guard let client = apiClient else {
+            errorText = "未获取到路由器地址，无法测速"
+            return
+        }
         delayTestTask?.cancel()
+        delayTestToken &+= 1
+        let token = delayTestToken
 
         let filteredTargets = group.all.filter { name in
             guard let node = nodesByName[name] else { return true }
             return !node.isBuiltin
         }
         let targets = filteredTargets.isEmpty ? group.all : filteredTargets
+        guard !targets.isEmpty else { return }
+
         delayTestSession = DelayTestSession(
             groupName: group.name,
             totalCount: targets.count,
             completedCount: 0,
             successCount: 0,
             timeoutCount: 0,
-            finished: false
+            finished: false,
+            indeterminate: true
         )
         testingGroups.insert(group.name)
 
+        let groupName = group.name
         delayTestTask = Task {
-            defer { testingGroups.remove(group.name) }
-            let maxConcurrent = 4
-            var nextIndex = 0
-
-            await withTaskGroup(of: (String, Int).self) { taskGroup in
-                let initialCount = min(maxConcurrent, targets.count)
-                for _ in 0..<initialCount {
-                    let name = targets[nextIndex]
-                    nextIndex += 1
-                    taskGroup.addTask {
-                        let ms = await client.testNodeDelay(node: name)
-                        return (name, ms)
-                    }
-                }
-
-                for await (name, ms) in taskGroup {
-                    if Task.isCancelled { break }
-                    if var session = delayTestSession {
-                        session.completedCount += 1
-                        if ms > 0 { session.successCount += 1 }
-                        else { session.timeoutCount += 1 }
-                        delayTestSession = session
-                    }
-                    if var node = nodesByName[name] {
-                        node.delay = ms
-                        nodesByName[name] = node
-                    }
-                    if nextIndex < targets.count && !Task.isCancelled {
-                        let nextName = targets[nextIndex]
-                        nextIndex += 1
-                        taskGroup.addTask {
-                            let nextMs = await client.testNodeDelay(node: nextName)
-                            return (nextName, nextMs)
-                        }
-                    }
+            defer {
+                // 只有「当前这次」测速收尾时才清理「测速中」标记；旧任务（已取消/被新测速取代）不许动
+                if delayTestToken == token {
+                    testingGroups.remove(groupName)
                 }
             }
 
-            guard !Task.isCancelled else { return }
-            delayTestSession?.finished = true
+            // 1) 首选：让内核一次性并发测完整组（Mihomo /group/{name}/delay，一个请求，耗时约等于单个节点超时）
+            let bulk = await client.testGroupDelay(node: groupName, timeoutMs: 5000)
+            if Task.isCancelled || delayTestToken != token { return }
+
+            if let bulk, targets.contains(where: { bulk[$0] != nil }) {
+                applyBulkDelayResults(bulk, targets: targets)
+            } else {
+                // 2) 内核不支持该接口或请求失败：退化为逐节点并发（8 路滚动补位）
+                if var session = delayTestSession {
+                    session.indeterminate = false
+                    delayTestSession = session
+                }
+                await runNodeByNodeDelayTest(client: client, targets: targets, token: token)
+            }
+
+            guard !Task.isCancelled, delayTestToken == token else { return }
+            if var session = delayTestSession {
+                session.finished = true
+                session.indeterminate = false
+                delayTestSession = session
+            }
             try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, delayTestToken == token else { return }
             withAnimation(.easeOut(duration: 0.2)) {
-                delayTestSession = nil
+                if delayTestToken == token {
+                    delayTestSession = nil
+                }
+            }
+        }
+    }
+
+    /// 把整组测速结果一次性写回（只改一次 nodesByName / delayTestSession，避免逐行重算）。
+    private func applyBulkDelayResults(_ results: [String: Int], targets: [String]) {
+        var dict = nodesByName
+        var success = 0
+        var timeout = 0
+        for name in targets {
+            let ms = max(results[name] ?? 0, 0)
+            if ms > 0 { success += 1 } else { timeout += 1 }
+            if var node = dict[name] {
+                node.delay = ms
+                dict[name] = node
+            }
+        }
+        nodesByName = dict
+        if var session = delayTestSession {
+            session.completedCount = targets.count
+            session.successCount = success
+            session.timeoutCount = timeout
+            session.indeterminate = false
+            delayTestSession = session
+        }
+    }
+
+    /// 逐节点并发测速（退化路径）：8 路并发、滚动补位，每完成一个立刻刷新进度与节点延迟。
+    private func runNodeByNodeDelayTest(client: ClashAPIClient, targets: [String], token: Int) async {
+        let maxConcurrent = 8
+        var nextIndex = 0
+
+        await withTaskGroup(of: (String, Int).self) { taskGroup in
+            let initialCount = min(maxConcurrent, targets.count)
+            for _ in 0..<initialCount {
+                let name = targets[nextIndex]
+                nextIndex += 1
+                taskGroup.addTask {
+                    let ms = await client.testNodeDelay(node: name)
+                    return (name, ms)
+                }
+            }
+
+            for await (name, ms) in taskGroup {
+                if Task.isCancelled || delayTestToken != token {
+                    taskGroup.cancelAll()
+                    break
+                }
+                if var session = delayTestSession {
+                    session.completedCount = min(session.completedCount + 1, session.totalCount)
+                    if ms > 0 { session.successCount += 1 } else { session.timeoutCount += 1 }
+                    delayTestSession = session
+                }
+                if var node = nodesByName[name] {
+                    node.delay = ms
+                    nodesByName[name] = node
+                }
+                if nextIndex < targets.count {
+                    let nextName = targets[nextIndex]
+                    nextIndex += 1
+                    taskGroup.addTask {
+                        let nextMs = await client.testNodeDelay(node: nextName)
+                        return (nextName, nextMs)
+                    }
+                }
             }
         }
     }
@@ -388,6 +454,7 @@ private final class ClashPanelModel {
     func cancelDelayTest() {
         delayTestTask?.cancel()
         delayTestTask = nil
+        delayTestToken &+= 1
         if let groupName = delayTestSession?.groupName {
             testingGroups.remove(groupName)
         }
@@ -396,6 +463,7 @@ private final class ClashPanelModel {
 
     func testSingleNodeDelay(_ nodeName: String) async {
         guard let client = apiClient else { return }
+        guard !testingNodes.contains(nodeName) else { return }
         testingNodes.insert(nodeName)
         defer { testingNodes.remove(nodeName) }
         let ms = await client.testNodeDelay(node: nodeName)
@@ -1221,16 +1289,27 @@ private struct ClashGroupDetailView: View {
                 let total = max(session.totalCount, 1)
                 let completed = min(session.completedCount, total)
                 VStack(alignment: .leading, spacing: 5) {
-                    ProgressView(value: Double(completed), total: Double(total))
-                        .tint(session.finished ? .green : .blue)
-                    HStack {
-                        Text(session.finished
-                             ? "测速完成 · 可用 \(session.successCount) · 超时 \(session.timeoutCount)"
-                             : "正在测速 \(completed)/\(total)…")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        Spacer()
+                    if session.indeterminate && !session.finished {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text("正在测速 · 共 \(session.totalCount) 个节点…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            Spacer(minLength: 0)
+                        }
+                    } else {
+                        ProgressView(value: Double(completed), total: Double(total))
+                            .tint(session.finished ? .green : .blue)
+                        HStack {
+                            Text(session.finished
+                                 ? "测速完成 · 可用 \(session.successCount) · 超时 \(session.timeoutCount)"
+                                 : "正在测速 \(completed)/\(total)…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            Spacer()
+                        }
                     }
                 }
                 .padding(.top, 2)
@@ -1366,6 +1445,8 @@ private struct DelayTestSession: Equatable {
     var successCount: Int
     var timeoutCount: Int
     var finished = false
+    /// true = 整组并发请求阶段：进度不可逐个跳，界面显示加载指示（不分步显示进度条）
+    var indeterminate = false
 }
 
 private struct ClashProxyGroup: Identifiable, Equatable {
@@ -1494,6 +1575,8 @@ private struct ClashAPIClient {
         cfg.timeoutIntervalForResource = 15
         cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // 默认每主机 6 条连接，逐节点测速 8 路并发会排队；放宽到 12
+        cfg.httpMaximumConnectionsPerHost = 12
         return URLSession(configuration: cfg)
     }()
 
@@ -1649,35 +1732,25 @@ private struct ClashAPIClient {
         _ = try await request(path: "/proxies/\(seg)", method: "PUT", jsonBody: ["name": node])
     }
 
-    func testGroupDelay(group: String, nodes: [String]) async throws -> [String: Int] {
+    /// 一次性测整组（Mihomo `GET /group/{name}/delay`：内核并发测所有成员，总耗时约等于单个节点超时）。
+    /// 返回节点名 → 延迟毫秒（0/缺失 = 超时）；返回 nil 表示内核不支持（非 Meta 内核/老版本）或请求失败，由调用方退化逐节点。
+    func testGroupDelay(node group: String, timeoutMs: Int = 5000) async -> [String: Int]? {
         let seg = encodeSegment(group)
         let query = [
-            URLQueryItem(name: "timeout", value: "5000"),
+            URLQueryItem(name: "timeout", value: "\(timeoutMs)"),
             URLQueryItem(name: "url", value: Self.testURL)
         ]
-        if let (data, _) = try? await request(path: "/group/\(seg)/delay", query: query, timeout: 12),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            var out: [String: Int] = [:]
-            for (k, v) in obj {
-                if let n = v as? Int { out[k] = n }
-                else if let n = v as? NSNumber { out[k] = n.intValue }
-            }
-            return out
+        let httpTimeout = TimeInterval(timeoutMs) / 1000 + 3
+        guard let (data, _) = try? await request(path: "/group/\(seg)/delay", query: query, timeout: httpTimeout),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
         }
-
-        return await withTaskGroup(of: (String, Int).self) { taskGroup in
-            for name in nodes.prefix(40) {
-                taskGroup.addTask {
-                    let ms = await self.testNodeDelay(node: name)
-                    return (name, ms)
-                }
-            }
-            var out: [String: Int] = [:]
-            for await (name, ms) in taskGroup {
-                out[name] = ms
-            }
-            return out
+        var out: [String: Int] = [:]
+        for (k, v) in obj {
+            if let n = v as? Int { out[k] = n }
+            else if let n = v as? NSNumber { out[k] = n.intValue }
         }
+        return out.isEmpty ? nil : out
     }
 
     func testNodeDelay(node: String) async -> Int {
