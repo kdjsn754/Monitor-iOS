@@ -80,25 +80,7 @@ struct ClashPanelView: View {
         }
         .navigationDestination(item: $bind.selectedGroupName) { groupName in
             if let group = store.groups.first(where: { $0.name == groupName }) {
-                ClashGroupDetailView(
-                    group: group,
-                    nodesByName: store.nodesByName,
-                    isTestingGroup: store.testingGroups.contains(group.name),
-                    testingNodes: store.testingNodes,
-                    delaySession: (store.delayTestSession?.groupName == group.name) ? store.delayTestSession : nil,
-                    onSelectNode: { node in
-                        await store.selectNode(group: group.name, node: node)
-                    },
-                    onStartTest: {
-                        store.startGroupDelayTest(group)
-                    },
-                    onCancelTest: {
-                        store.cancelDelayTest()
-                    },
-                    onTestSingleNode: { node in
-                        await store.testSingleNodeDelay(node)
-                    }
-                )
+                ClashGroupDetailView(store: store, groupName: groupName, fallbackGroup: group)
             }
         }
         .onAppear {
@@ -1094,20 +1076,29 @@ private enum ClashConnSort: String, CaseIterable, Identifiable {
 // MARK: - 独立策略组节点二级页（全屏清晰视野 + 明确测速按钮 + 零误触）
 
 private struct ClashGroupDetailView: View {
-    let group: ClashProxyGroup
-    let nodesByName: [String: ClashProxyNode]
-    let isTestingGroup: Bool
-    let testingNodes: Set<String>
-    let delaySession: DelayTestSession?
-    let onSelectNode: (String) async -> Void
-    let onStartTest: () -> Void
-    let onCancelTest: () -> Void
-    let onTestSingleNode: (String) async -> Void
+    /// 直接观察 store：测速状态、测速结果、节点列表都在本页 body 内读取，store 一变本页立即刷新。
+    /// （v4.3.4 拆页后曾用值参数从 navigationDestination 闭包传入，闭包里的读取不被依赖跟踪，
+    ///   导致点了测速页面完全不更新，v4.3.6 改回直接观察。）
+    @Bindable var store: ClashPanelModel
+    let groupName: String
+    /// 进入时快照兜底：万一 store.groups 在刷新途中短暂为空，仍能显示本组。
+    let fallbackGroup: ClashProxyGroup
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var search = ""
     @State private var sortByDelay = false
     @State private var hideTimeout = false
+
+    private var group: ClashProxyGroup {
+        store.groups.first(where: { $0.name == groupName }) ?? fallbackGroup
+    }
+
+    private var nodesByName: [String: ClashProxyNode] { store.nodesByName }
+    private var isTestingGroup: Bool { store.testingGroups.contains(groupName) }
+    private var testingNodes: Set<String> { store.testingNodes }
+    private var delaySession: DelayTestSession? {
+        (store.delayTestSession?.groupName == groupName) ? store.delayTestSession : nil
+    }
 
     private var visibleNodes: [String] {
         let kw = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1190,9 +1181,9 @@ private struct ClashGroupDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     if isTestingGroup {
-                        onCancelTest()
+                        store.cancelDelayTest()
                     } else {
-                        onStartTest()
+                        store.startGroupDelayTest(group)
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -1327,7 +1318,7 @@ private struct ClashGroupDetailView: View {
 
         return Button {
             guard group.isSelectable, !isSelected else { return }
-            Task { await onSelectNode(nodeName) }
+            Task { await store.selectNode(group: groupName, node: nodeName) }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -1369,13 +1360,13 @@ private struct ClashGroupDetailView: View {
         .contextMenu {
             if group.isSelectable && !isSelected {
                 Button {
-                    Task { await onSelectNode(nodeName) }
+                    Task { await store.selectNode(group: groupName, node: nodeName) }
                 } label: {
                     Label("切换到此节点", systemImage: "checkmark.circle")
                 }
             }
             Button {
-                Task { await onTestSingleNode(nodeName) }
+                Task { await store.testSingleNodeDelay(nodeName) }
             } label: {
                 Label("测试此节点延迟", systemImage: "bolt")
             }
