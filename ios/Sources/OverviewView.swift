@@ -626,8 +626,17 @@ private struct OverviewHardwareSection: View {
         return nil
     }
 
+    /// 风扇是否真的在转：以卡片上显示的整数转速为准（四舍五入后 ≥ 1 转）。
+    /// v4.3.9：PWM 读数掉到 0 时（温控刚切停、减速中或最低档兜底）物理风扇可能仍在转，
+    /// 只看 PWM 会出现「静止 909 RPM」这种自相矛盾的卡片，所以静止判定同时看转速。
+    private var fanIsSpinning: Bool {
+        guard let rpm = model.stats.fanRPM else { return false }
+        return rpm.rounded() >= 1
+    }
+
     private var fanTone: Color {
-        guard let pwm = model.stats.fanPWM, pwm > 0 else { return Color(.systemGray) }
+        guard let pwm = model.stats.fanPWM else { return Color(.systemGray) }
+        if pwm <= 0 { return fanIsSpinning ? .mint : Color(.systemGray) }
         if pwm >= 66 { return .orange }
         if pwm >= 33 { return .blue }
         return .mint
@@ -635,7 +644,10 @@ private struct OverviewHardwareSection: View {
 
     private var fanBadge: String? {
         guard let pwm = model.stats.fanPWM else { return nil }
-        if pwm <= 0 { return "静止" }
+        if pwm <= 0 {
+            // pwm=0 且转速已归零才是真静止；转速仍 >0 按最低档「低速」显示。
+            return fanIsSpinning ? "低速" : "静止"
+        }
         if pwm >= 66 { return "高速" }
         if pwm >= 33 { return "中速" }
         return "低速"
