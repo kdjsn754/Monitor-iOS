@@ -199,7 +199,13 @@ private final class PagedLeadingBackProbeView: UIView {
     /// 一次完整的对账：找导航控制器 → 找栈顶的 TabView 分页滚动视图 → 保证闸门已挂上 →
     /// 按「栈顶 + 最左页」开关系统内容区返回手势。可反复调用，全部是幂等的。
     private func sync() {
-        guard window != nil else { return }
+        // v4.4.2：视图已离屏时也要把系统内容区返回手势恢复回去再走——以前直接 return，
+        // 若探针是在「非最左页把内容区返回关掉」之后离屏的（老代码只靠 teardown 恢复），
+        // 一旦被更深一层页面盖住却没走到 teardown，上一层推出来的子页（如订阅编辑）就会一直右滑回不去。
+        guard window != nil else {
+            restoreSystemContentPop()
+            return
+        }
         if nav == nil || nav?.view.window == nil {
             let found = findNavigationController()
             if nav !== found {
@@ -241,6 +247,11 @@ private final class PagedLeadingBackProbeView: UIView {
 
     @objc private func handleNavDidShow(_ notification: Notification) {
         sync()
+        // v4.4.2：didShow 那一瞬转场刚结束、视图层级/顶层判定可能还在变；隔一拍再对账一次（幂等），
+        // 确保被子页盖住时内容区返回一定恢复、回到本页且非最左页时又能重新关掉。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            self?.sync()
+        }
     }
 
     /// 给分页滚动视图挂闸门，并让分页自己的 pan 与页内其它 pan/swipe 等闸门失败。

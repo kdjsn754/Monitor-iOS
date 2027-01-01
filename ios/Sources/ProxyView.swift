@@ -856,25 +856,14 @@ enum ProxyConfigTab: String, CaseIterable, Identifiable {
     }
 }
 
-private enum SubscriptionEditorTarget: Identifiable, Hashable {
-    case add
-    case edit(ProxySubscription)
-
-    var id: String {
-        switch self {
-        case .add: return "add"
-        case .edit(let sub): return "edit:\(sub.id)"
-        }
-    }
-}
-
 private struct ProxyConfigCenterView: View {
     @Environment(AppModel.self) private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     @State private var tab: ProxyConfigTab
-    @State private var editorTarget: SubscriptionEditorTarget?
+    /// 配置文件行「更多」菜单里的「编辑对应订阅」：菜单里放不了 NavigationLink，改为弹表单（自带导航栈 + 取消）。
+    @State private var sheetEditSub: ProxySubscription?
     @State private var pendingSwitchConfig: String?
     @State private var pendingDeleteConfig: String?
     @State private var pendingDeleteSub: ProxySubscription?
@@ -950,8 +939,10 @@ private struct ProxyConfigCenterView: View {
         .toolbar(.visible, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    editorTarget = .add
+                // v4.4.2：编辑/添加订阅改成直接 push 的 NavigationLink（原来用 @State + navigationDestination(item:)
+                // 由状态驱动推页，在这条已经 push 过的「代理配置」栈上返回会丢层级、内容区右滑也失效）。
+                NavigationLink {
+                    SubscriptionEditView(subscription: nil)
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -959,12 +950,9 @@ private struct ProxyConfigCenterView: View {
                 .accessibilityLabel("添加订阅")
             }
         }
-        .navigationDestination(item: $editorTarget) { target in
-            switch target {
-            case .add:
-                SubscriptionEditView(subscription: nil)
-            case .edit(let sub):
-                SubscriptionEditView(subscription: sub)
+        .sheet(item: $sheetEditSub) { sub in
+            NavigationStack {
+                SubscriptionEditView(subscription: sub, presentedModally: true)
             }
         }
         .onAppear {
@@ -1139,7 +1127,7 @@ private struct ProxyConfigCenterView: View {
                         Label("更新此订阅", systemImage: "arrow.triangle.2.circlepath")
                     }
                     Button {
-                        editorTarget = .edit(sub)
+                        sheetEditSub = sub
                     } label: {
                         Label("编辑对应订阅", systemImage: "slider.horizontal.3")
                     }
@@ -1209,8 +1197,8 @@ private struct ProxyConfigCenterView: View {
     private var subscriptionsActionBar: some View {
         let canUpdateAll = model.subsBusy == nil && !enabledSubscriptions.isEmpty
         return HStack(spacing: 10) {
-            Button {
-                editorTarget = .add
+            NavigationLink {
+                SubscriptionEditView(subscription: nil)
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
@@ -1310,8 +1298,8 @@ private struct ProxyConfigCenterView: View {
                 .buttonStyle(.plain)
                 .disabled(anyBusy)
 
-                Button {
-                    editorTarget = .edit(sub)
+                NavigationLink {
+                    SubscriptionEditView(subscription: sub)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "square.and.pencil")
@@ -1568,6 +1556,8 @@ private struct SubscriptionEditView: View {
     @Environment(\.dismiss) private var dismiss
 
     let subscription: ProxySubscription?
+    /// true = 在 sheet 的导航栈里显示（左上角给「取消」）；false = 被 push 进来（系统自带返回箭头）。
+    let presentedModally: Bool
 
     private static let defaultExcludeOptions = ["到期", "流量", "套餐", "官网"]
 
@@ -1580,8 +1570,9 @@ private struct SubscriptionEditView: View {
     @State private var defaultExcludeKeywords: Set<String>
     @State private var saving = false
 
-    init(subscription: ProxySubscription?) {
+    init(subscription: ProxySubscription?, presentedModally: Bool = false) {
         self.subscription = subscription
+        self.presentedModally = presentedModally
         _name = State(initialValue: subscription?.name ?? "")
         _address = State(initialValue: subscription?.address ?? "")
         _ua = State(initialValue: subscription?.ua ?? "clash-verge/v2.4.5")
@@ -1767,6 +1758,10 @@ private struct SubscriptionEditView: View {
             }
         }
         .themedFormBackground()
+        // v4.4.2：本页是从 NavigationLink 推出来的（顶栏「+」那颗链接为了把图标压成主色挂了
+        // `.navBarTint()`＝`.tint(.primary)`，会顺着链接传进目标页）。这里显式把环境 tint 拉回蓝，
+        // 保证表单里的开关、链接与主色按钮和以前一致。
+        .tint(.blue)
         .navigationTitle(subscription == nil ? "添加订阅" : "编辑订阅")
         .navigationBarTitleDisplayMode(.inline)
         // 与「代理配置」页同样两件事：把被上层藏起来的导航栏要回来（右滑返回才在），
@@ -1774,6 +1769,14 @@ private struct SubscriptionEditView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar(.visible, for: .tabBar)
         .toolbar {
+            if presentedModally {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        dismiss()
+                    }
+                    .navBarTint()
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 // 新添加的那条：这个按钮同时会把配置下载下来，叫「添加」更贴近实际动作。
                 Button(subscription == nil ? "添加" : "保存") {
