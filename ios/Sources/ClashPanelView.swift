@@ -79,6 +79,8 @@ struct ClashPanelView: View {
         .navigationDestination(item: $bind.selectedGroupName) { groupName in
             if let group = store.groups.first(where: { $0.name == groupName }) {
                 ClashGroupDetailView(store: store, groupName: groupName, fallbackGroup: group)
+                    // v4.4.3：节点详情出现时确保导航控制器「内容区右滑返回」是开的（见 ScrollTuning）
+                    .ensureContentPopEnabled()
             }
         }
         .onAppear {

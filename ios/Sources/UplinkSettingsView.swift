@@ -306,7 +306,7 @@ struct UplinkSettingsView: View {
                 .disabled(busy)
 
                 NavigationLink {
-                    RepeaterNetworkPickerView()
+                    RepeaterNetworkPickerView().ensureContentPopEnabled()
                 } label: {
                     actionChipLabel("选择网络", icon: "dot.radiowaves.left.and.right",
                                     foreground: Color.primary,
@@ -318,7 +318,7 @@ struct UplinkSettingsView: View {
         } else if rep.connected {
             HStack(spacing: 10) {
                 NavigationLink {
-                    RepeaterNetworkPickerView()
+                    RepeaterNetworkPickerView().ensureContentPopEnabled()
                 } label: {
                     actionChipLabel("切换网络", icon: "arrow.left.arrow.right",
                                     foreground: NetPalette.wan,
@@ -368,7 +368,7 @@ struct UplinkSettingsView: View {
         } else {
             HStack(spacing: 10) {
                 NavigationLink {
-                    RepeaterNetworkPickerView()
+                    RepeaterNetworkPickerView().ensureContentPopEnabled()
                 } label: {
                     actionChipLabel("选择网络", icon: "dot.radiowaves.left.and.right",
                                     foreground: NetPalette.wan,
@@ -422,7 +422,7 @@ struct UplinkSettingsView: View {
             ])
 
             NavigationLink {
-                RepeaterOptionsView()
+                RepeaterOptionsView().ensureContentPopEnabled()
             } label: {
                 HStack(spacing: 4) {
                     Text("修改中继设置")
@@ -585,7 +585,7 @@ struct UplinkSettingsView: View {
                     .disabled(busy)
 
                     NavigationLink {
-                        EthernetSettingsView()
+                        EthernetSettingsView().ensureContentPopEnabled()
                     } label: {
                         actionChipLabel("地址设置", icon: "gearshape",
                                         foreground: Color.primary,
@@ -594,7 +594,7 @@ struct UplinkSettingsView: View {
                     .buttonStyle(.plain)
                 } else {
                     NavigationLink {
-                        EthernetSettingsView()
+                        EthernetSettingsView().ensureContentPopEnabled()
                     } label: {
                         actionChipLabel("地址设置", icon: "gearshape",
                                         foreground: NetPalette.wan,

@@ -4,11 +4,27 @@ import SwiftUI
 /// 「状态 → 实时状态 → 控制面板 → 配置 → 检查」重排。
 /// 流量和内核指标原来是两张卡，v1.28.24 合成一张「实时状态」。
 /// 控制面板 v2.0.1 从「状态与操作」卡的下半段拆出来，独立成卡。
+// MARK: - 代理模块导航路由（v4.4.3）
+
+/// 「代理」这一整个标签页只用一个 `NavigationStack(path:)` + 这一个值路由记账。
+///
+/// 历史（别踩回去）：以前控制面板 / 代理配置用 `navigationDestination(isPresented:)` 由布尔状态推页，
+/// 代理配置里的订阅编辑（`navigationDestination(item:)`）又是在这条「状态推出来的页」里再推一层。
+/// 真机上这种混着状态推页的栈会丢层级：从编辑页返回时停在原地、再返回直接弹回「代理」根页，
+/// 左缘侧滑也直接跳根页；而且页面被模型刷新重算时 SwiftUI 还会按 isPresented 重新对账栈。
+/// 现在 push 只是 `path.append(...)`、pop 只是系统删掉最后一个元素，栈里有什么永远等于 path 里有什么，
+/// 不再让 SwiftUI 自己猜。
+enum ProxyRoute: Hashable {
+    case controlPanel
+    case configCenter(ProxyConfigTab)
+    /// nil = 添加新订阅；非 nil = 编辑这条订阅。
+    case subscriptionEditor(ProxySubscription?)
+}
+
 struct ProxyView: View {
     @Environment(AppModel.self) private var model: AppModel
-    @State private var showControlPanel = false
-    @State private var showConfigCenter = false
-    @State private var configCenterTab: ProxyConfigTab = .configs
+    /// 导航栈唯一事实来源：控制面板 / 代理配置 / 订阅编辑 全在这里进出。
+    @State private var path: [ProxyRoute] = []
     /// 右上角刷新的进行中标记：只用来把按钮换成转圈、拦住连点，不参与任何数据逻辑。
     @State private var refreshing = false
     /// 关闭 OpenClash 二次确认弹窗，避免误触直接断网。
@@ -45,7 +61,7 @@ struct ProxyView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: UI.cardSpacing) {
                     heroCard
@@ -59,7 +75,7 @@ struct ProxyView: View {
                     // 先占住位置，别让布局跳。
                     if oc.installed || !model.ocStateLoaded {
                         ProxyPanelCard {
-                            showControlPanel = true
+                            path.append(.controlPanel)
                         }
                     }
                     configCard
@@ -127,13 +143,18 @@ struct ProxyView: View {
                     model.scheduleAutoLoadSubscriptionUsage()
                 }
             }
-            // v3.9.9：控制面板改为原生 SwiftUI 适配（ClashPanelView），不再靠内置浏览器打开网页。
-            .navigationDestination(isPresented: $showControlPanel) {
-                ClashPanelView()
-            }
-            // 代理配置统一收口为一个配置中心页，不再分散两个入口互相遮掩。
-            .navigationDestination(isPresented: $showConfigCenter) {
-                ProxyConfigCenterView(initialTab: configCenterTab)
+            // v4.4.3：控制面板 / 代理配置 / 订阅编辑 全走同一条值路由（见 ProxyRoute）。
+            .navigationDestination(for: ProxyRoute.self) { route in
+                switch route {
+                case .controlPanel:
+                    // v3.9.9：控制面板改为原生 SwiftUI 适配（ClashPanelView），不再靠内置浏览器打开网页。
+                    ClashPanelView()
+                case .configCenter(let tab):
+                    // 代理配置统一收口为一个配置中心页，不再分散两个入口互相遮掩。
+                    ProxyConfigCenterView(initialTab: tab, path: $path)
+                case .subscriptionEditor(let sub):
+                    SubscriptionEditView(subscription: sub)
+                }
             }
             .overlay {
                 if confirmStopOpenClash {
@@ -451,8 +472,7 @@ struct ProxyView: View {
         let empty = model.ocStateLoaded && oc.configs.isEmpty
         let dimmed = !model.ocStateLoaded
         return Button {
-            configCenterTab = empty ? .subscriptions : .configs
-            showConfigCenter = true
+            path.append(.configCenter(empty ? .subscriptions : .configs))
         } label: {
             HStack(spacing: 6) {
                 Text(empty ? "添加代理订阅" : "管理配置与订阅")
@@ -862,8 +882,9 @@ private struct ProxyConfigCenterView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var tab: ProxyConfigTab
-    /// 配置文件行「更多」菜单里的「编辑对应订阅」：菜单里放不了 NavigationLink，改为弹表单（自带导航栈 + 取消）。
-    @State private var sheetEditSub: ProxySubscription?
+    /// 代理模块的导航 path（ProxyView 传进来）。配置文件行「更多」菜单里的「编辑对应订阅」
+    /// 因为 Menu 里放不了 NavigationLink，只能通过 `path.append` 走同一条值路由。
+    @Binding var path: [ProxyRoute]
     @State private var pendingSwitchConfig: String?
     @State private var pendingDeleteConfig: String?
     @State private var pendingDeleteSub: ProxySubscription?
@@ -874,8 +895,9 @@ private struct ProxyConfigCenterView: View {
         let targets: [ProxySubscription]
     }
 
-    init(initialTab: ProxyConfigTab = .configs) {
+    init(initialTab: ProxyConfigTab = .configs, path: Binding<[ProxyRoute]>) {
         _tab = State(initialValue: initialTab)
+        _path = path
     }
 
     private var oc: OpenClashInfo { model.openClash }
@@ -939,20 +961,12 @@ private struct ProxyConfigCenterView: View {
         .toolbar(.visible, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                // v4.4.2：编辑/添加订阅改成直接 push 的 NavigationLink（原来用 @State + navigationDestination(item:)
-                // 由状态驱动推页，在这条已经 push 过的「代理配置」栈上返回会丢层级、内容区右滑也失效）。
-                NavigationLink {
-                    SubscriptionEditView(subscription: nil)
-                } label: {
+                // v4.4.3：值路由 push（和「代理配置」共用同一条 path），不再有第二套导航状态。
+                NavigationLink(value: ProxyRoute.subscriptionEditor(nil)) {
                     Image(systemName: "plus")
                 }
                 .navBarTint()
                 .accessibilityLabel("添加订阅")
-            }
-        }
-        .sheet(item: $sheetEditSub) { sub in
-            NavigationStack {
-                SubscriptionEditView(subscription: sub, presentedModally: true)
             }
         }
         .onAppear {
@@ -1127,7 +1141,7 @@ private struct ProxyConfigCenterView: View {
                         Label("更新此订阅", systemImage: "arrow.triangle.2.circlepath")
                     }
                     Button {
-                        sheetEditSub = sub
+                        path.append(.subscriptionEditor(sub))
                     } label: {
                         Label("编辑对应订阅", systemImage: "slider.horizontal.3")
                     }
@@ -1197,9 +1211,7 @@ private struct ProxyConfigCenterView: View {
     private var subscriptionsActionBar: some View {
         let canUpdateAll = model.subsBusy == nil && !enabledSubscriptions.isEmpty
         return HStack(spacing: 10) {
-            NavigationLink {
-                SubscriptionEditView(subscription: nil)
-            } label: {
+            NavigationLink(value: ProxyRoute.subscriptionEditor(nil)) {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
                         .font(.system(size: 12.5, weight: .semibold))
@@ -1298,9 +1310,7 @@ private struct ProxyConfigCenterView: View {
                 .buttonStyle(.plain)
                 .disabled(anyBusy)
 
-                NavigationLink {
-                    SubscriptionEditView(subscription: sub)
-                } label: {
+                NavigationLink(value: ProxyRoute.subscriptionEditor(sub)) {
                     HStack(spacing: 5) {
                         Image(systemName: "square.and.pencil")
                             .font(.system(size: 12, weight: .medium))
@@ -1556,8 +1566,6 @@ private struct SubscriptionEditView: View {
     @Environment(\.dismiss) private var dismiss
 
     let subscription: ProxySubscription?
-    /// true = 在 sheet 的导航栈里显示（左上角给「取消」）；false = 被 push 进来（系统自带返回箭头）。
-    let presentedModally: Bool
 
     private static let defaultExcludeOptions = ["到期", "流量", "套餐", "官网"]
 
@@ -1570,9 +1578,8 @@ private struct SubscriptionEditView: View {
     @State private var defaultExcludeKeywords: Set<String>
     @State private var saving = false
 
-    init(subscription: ProxySubscription?, presentedModally: Bool = false) {
+    init(subscription: ProxySubscription?) {
         self.subscription = subscription
-        self.presentedModally = presentedModally
         _name = State(initialValue: subscription?.name ?? "")
         _address = State(initialValue: subscription?.address ?? "")
         _ua = State(initialValue: subscription?.ua ?? "clash-verge/v2.4.5")
@@ -1758,7 +1765,7 @@ private struct SubscriptionEditView: View {
             }
         }
         .themedFormBackground()
-        // v4.4.2：本页是从 NavigationLink 推出来的（顶栏「+」那颗链接为了把图标压成主色挂了
+        // v4.4.2：本页是值路由推出来的（顶栏「+」那颗链接为了把图标压成主色挂了
         // `.navBarTint()`＝`.tint(.primary)`，会顺着链接传进目标页）。这里显式把环境 tint 拉回蓝，
         // 保证表单里的开关、链接与主色按钮和以前一致。
         .tint(.blue)
@@ -1768,15 +1775,10 @@ private struct SubscriptionEditView: View {
         // 底栏保持显示（v2.1.16）。
         .toolbar(.visible, for: .navigationBar)
         .toolbar(.visible, for: .tabBar)
+        // v4.4.3：子页出现时确保导航控制器的「内容区右滑返回」手势是开的（父页分页在非最左页
+        // 会把它临时关掉，被子页盖住时万一没来得及恢复，编辑页中间右滑返回就会失效）。
+        .ensureContentPopEnabled()
         .toolbar {
-            if presentedModally {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
-                        dismiss()
-                    }
-                    .navBarTint()
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 // 新添加的那条：这个按钮同时会把配置下载下来，叫「添加」更贴近实际动作。
                 Button(subscription == nil ? "添加" : "保存") {

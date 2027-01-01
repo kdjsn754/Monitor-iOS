@@ -168,6 +168,16 @@ private final class PagedLeadingBackProbeView: UIView {
     private weak var pager: UIScrollView?
     private var gate: LeadingPageBackGate?
 
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        // v4.4.3：离屏前（被更深的子页盖住时 UIKit 会把本页视图移出窗口）先把系统内容区返回手势恢复。
+        // didMoveToWindow 之后才 teardown；万一本视图没走到 didMoveToWindow（或通知没到），
+        // 这一步能保证「整条导航控制器的内容区右滑返回」不会带着 isEnabled=false 漏给子页。
+        if newWindow == nil {
+            restoreSystemContentPop()
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
@@ -463,4 +473,77 @@ private final class LeadingPageBackGate: UIPanGestureRecognizer, UIGestureRecogn
         if otherGestureRecognizer === navigation?.interactivePopGestureRecognizer { return true }
         return false
     }
+}
+
+// MARK: - 子页出现时恢复系统内容区右滑返回（v4.4.3）
+//
+// 分页二级页在非最左页会把导航控制器级的 `interactiveContentPopGestureRecognizer` 关掉
+// （防止在第二页向右拖回上一页签时被系统当成退出页面）。这个开关是整条 UINavigationController
+// 共享的、不是按页面来的：一旦被子页（代理配置 → 订阅编辑/添加、控制面板 → 节点详情…）盖住时
+// 没来得及恢复，子页上的「中间右滑返回」就会整页失效。
+//
+// 这里在每个子页根上挂一个只读探针：出现时幂等地把该手势恢复为可用。
+// 父页重新回到栈顶后，它自己的 `PagedLeadingBackProbeView` 会按当前是否最左页再对账一次。
+
+extension View {
+    func ensureContentPopEnabled() -> some View {
+        background(ContentPopEnablerBridge())
+    }
+}
+
+private struct ContentPopEnablerBridge: UIViewRepresentable {
+    final class Probe: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in self?.enable() }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            enable()
+        }
+
+        private func enable() {
+            guard window != nil else { return }
+            var responder: UIResponder? = self
+            var owner: UIViewController?
+            var nav: UINavigationController?
+            while let current = responder {
+                if let controller = current as? UINavigationController {
+                    if nav == nil { nav = controller }
+                } else if let controller = current as? UIViewController {
+                    if owner == nil { owner = controller }
+                    if nav == nil { nav = controller.navigationController }
+                }
+                if nav != nil && owner != nil { break }
+                responder = current.next
+            }
+            guard let nav,
+                  let content = nav.interactiveContentPopGestureRecognizer,
+                  !content.isEnabled
+            else { return }
+            // 只在本页确实位于栈顶时才恢复：返回父页后由父页自己的探针按「是否最左页」决定开关，
+            // 两边不抢同一个开关（否则回到非最左页后右滑会变成退出页面，而不是翻回上一页签）。
+            if let owner, let top = nav.topViewController, top !== owner {
+                var ancestor: UIViewController? = owner.parent
+                var underTop = false
+                while let current = ancestor {
+                    if current === top { underTop = true; break }
+                    ancestor = current.parent
+                }
+                guard underTop else { return }
+            }
+            content.isEnabled = true
+        }
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = Probe(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
 }
