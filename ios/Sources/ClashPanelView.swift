@@ -5,13 +5,14 @@ import Observation
 // MARK: - 原生 Clash / Mihomo 控制面板（v4.2.5 彻底重构；v4.3.4 拆页隔离重算）
 
 /// 代理控制面板主视图：
-/// - 顶栏固定三段浮游胶囊 + `TabView(.page)` 左右手势切换「代理 ↔ 连接 ↔ 规则」；
-/// - 三个分页各自是独立子视图（`ClashProxiesPage` / `ClashConnectionsPage` / `ClashRulesPage`），
+/// - 顶栏固定两段浮游胶囊 + `TabView(.page)` 左右手势切换「代理 ↔ 连接」；
+/// - 两个分页各自是独立子视图（`ClashProxiesPage` / `ClashConnectionsPage`），
 ///   数据与加载逻辑收在 `ClashPanelModel`（`@Observable`）。切页只改 `activeTab`，父视图 body
-///   只重建胶囊和 TabView 壳，三页内容不跟着重算；连接页 2 秒轮询也只刷新连接页自己；
+///   只重建胶囊和 TabView 壳，两页内容不跟着重算；连接页 2 秒轮询也只刷新连接页自己；
 /// - 代理页采用统一的策略组列表大卡（零行内测速按钮，彻底杜绝误触测速），点行 push 进入全屏节点二级页；
 /// - 节点二级页右上角提供明确的「测速 / 停止」按钮，内置搜索、按延迟排序、隐藏超时与清爽单列节点列表；
-/// - 连接页与规则页均收口为「精简筛选栏 + 统一大列表卡」，在全透明壁纸下依然清晰利落。
+/// - 连接页收口为「精简筛选栏 + 统一大列表卡」，在全透明壁纸下依然清晰利落。
+/// - v4.4.1：去掉「规则」分页（用户要求），控制面板只保留「代理 / 连接」两页，规则相关模型与接口一并删除。
 @MainActor
 struct ClashPanelView: View {
     @Environment(AppModel.self) private var model: AppModel
@@ -45,9 +46,6 @@ struct ClashPanelView: View {
 
                 ClashConnectionsPage(store: store)
                     .tag(ClashPanelTab.connections)
-
-                ClashRulesPage(store: store)
-                    .tag(ClashPanelTab.rules)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .pagedLeadingBack(isAtLeading: activeTab == .proxies, onFallbackBack: { dismiss() })
@@ -142,21 +140,11 @@ struct ClashPanelView: View {
                         await store.loadConnections(silent: true)
                     }
                 }
-            case .rules:
-                if !store.rulesLoaded {
-                    store.rulesLoading = true
-                    try? await Task.sleep(for: .milliseconds(260))
-                    if Task.isCancelled || activeTab != .rules {
-                        store.rulesLoading = false
-                        return
-                    }
-                    await store.loadRules(silent: true)
-                }
             }
         }
     }
 
-    // MARK: - 顶部三段浮游胶囊
+    // MARK: - 顶部两段浮游胶囊
 
     private var tabBar: some View {
         let bgStore = BackgroundImageStore.shared
@@ -236,19 +224,12 @@ private final class ClashPanelModel {
     var expandedConnIDs: Set<String> = []
     var confirmCloseAll = false
 
-    // 规则页
-    var rules: [ClashRuleItem] = []
-    var rulesLoaded = false
-    var ruleSearch = ""
-    var ruleDisplayLimit = 200
-
     // 公共
     var loading = false
     var loaded = false
-    /// 连接页 / 规则页首次加载中（页面内显示加载卡用；不驱动顶栏刷新按钮，避免切页时按钮闪动）
+    /// 连接页首次加载中（页面内显示加载卡用；不驱动顶栏刷新按钮，避免切页时按钮闪动）
     var connectionsLoading = false
     var connectionsLoaded = false
-    var rulesLoading = false
     var errorText: String?
 
     private var apiClient: ClashAPIClient? {
@@ -279,8 +260,6 @@ private final class ClashPanelModel {
             await loadProxiesOverview()
         case .connections:
             await loadConnections(silent: false)
-        case .rules:
-            await loadRules()
         }
     }
 
@@ -468,23 +447,6 @@ private final class ClashPanelModel {
             model?.notice = Notice(kind: .ok, title: "已断开全部连接", detail: "活跃会话列表已清空。")
         } catch {
             errorText = "断开全部连接失败：\(error.localizedDescription)"
-        }
-    }
-
-    func loadRules(silent: Bool = false) async {
-        guard let client = apiClient else { return }
-        if !silent { loading = true }
-        rulesLoading = true
-        defer {
-            rulesLoading = false
-            if !silent { loading = false }
-        }
-        do {
-            rules = try await client.fetchRules()
-            rulesLoaded = true
-            errorText = nil
-        } catch {
-            errorText = "读取分流规则失败：\(error.localizedDescription)"
         }
     }
 }
@@ -892,117 +854,7 @@ private struct ClashConnectionsPage: View {
     }
 }
 
-// MARK: - 分页 3：分流规则（精简搜索 + 统一列表大卡）
-
-@MainActor
-private struct ClashRulesPage: View {
-    @Bindable var store: ClashPanelModel
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: UI.cardSpacing) {
-                rulesContent
-            }
-            .padding(.horizontal, UI.pagePadding)
-            .padding(.top, UI.pagedBodyTopPadding)
-            .padding(.bottom, UI.pageBottomPadding)
-            .background(ScrollBounceTuning())
-        }
-        .scrollBounceBehavior(.basedOnSize)
-    }
-
-    private var filteredRules: [ClashRuleItem] {
-        let kw = store.ruleSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !kw.isEmpty else { return store.rules }
-        return store.rules.filter {
-            $0.payload.lowercased().contains(kw)
-                || $0.proxy.lowercased().contains(kw)
-                || $0.type.lowercased().contains(kw)
-        }
-    }
-
-    @ViewBuilder
-    private var rulesContent: some View {
-        if store.rules.isEmpty && !store.rulesLoaded && store.rulesLoading {
-            // 首次进入（含转场等待）显示加载卡，不再先闪「暂无分流规则」
-            clashLoadingCard("正在读取分流规则…")
-        } else if store.rules.isEmpty {
-            clashEmptyCard(icon: "list.bullet.rectangle",
-                           title: "暂无分流规则",
-                           subtitle: "内核当前未上报规则列表。")
-        } else {
-            ClashSearchField(text: $store.ruleSearch, placeholder: "搜索域名、规则类型或目标策略")
-                .cardSurface(horizontal: 12, top: 8, bottom: 8)
-
-            let matched = filteredRules
-            let shown = Array(matched.prefix(store.ruleDisplayLimit))
-
-            if shown.isEmpty {
-                clashEmptyCard(icon: "magnifyingglass",
-                               title: "无匹配规则",
-                               subtitle: "尝试更换搜索关键词。")
-            } else {
-                CardPanel("分流规则", icon: "list.bullet.rectangle", trailing: "\(matched.count) 条") {
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, rule in
-                        if index > 0 { CardRule() }
-                        ruleRow(rule)
-                    }
-
-                    if matched.count > shown.count {
-                        CardRule()
-                        Button {
-                            store.ruleDisplayLimit += 200
-                        } label: {
-                            Text("加载更多（剩余 \(matched.count - shown.count) 条）")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.blue)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    private func ruleRow(_ rule: ClashRuleItem) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(rule.payload.isEmpty ? rule.type : rule.payload)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 6) {
-                    Text(rule.type)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    if rule.hitCount > 0 {
-                        Text("命中 \(rule.hitCount)")
-                            .font(.system(size: 10))
-                            .monospacedDigit()
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Text(rule.proxy)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.blue)
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.blue.opacity(colorScheme == .dark ? 0.16 : 0.09), in: Capsule())
-        }
-        .padding(.vertical, 9)
-    }
-}
-
-// MARK: - 通用占位卡（三个分页共用）
+// MARK: - 通用占位卡（两个分页共用）
 
 @ViewBuilder
 private func clashLoadingCard(_ text: String) -> some View {
@@ -1039,14 +891,12 @@ private func clashEmptyCard(icon: String, title: String, subtitle: String) -> so
 private enum ClashPanelTab: String, CaseIterable, Identifiable {
     case proxies
     case connections
-    case rules
 
     var id: String { rawValue }
     var title: String {
         switch self {
         case .proxies: return "代理"
         case .connections: return "连接"
-        case .rules: return "规则"
         }
     }
 }
@@ -1516,14 +1366,6 @@ private struct ClashConnectionsSnapshot {
     var items: [ClashConnectionItem]
 }
 
-private struct ClashRuleItem: Identifiable, Equatable {
-    var id: Int
-    var type: String
-    var payload: String
-    var proxy: String
-    var hitCount: Int
-}
-
 // MARK: - Clash REST 直连客户端
 
 private struct ClashAPIClient {
@@ -1747,24 +1589,5 @@ private struct ClashAPIClient {
 
     func closeAllConnections() async throws {
         _ = try await request(path: "/connections", method: "DELETE")
-    }
-
-    func fetchRules() async throws -> [ClashRuleItem] {
-        let (data, _) = try await request(path: "/rules", timeout: 12)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = root["rules"] as? [[String: Any]] else {
-            throw URLError(.cannotParseResponse)
-        }
-        return list.enumerated().map { idx, item in
-            let extra = (item["extra"] as? [String: Any]) ?? [:]
-            let hit = (extra["hitCount"] as? NSNumber)?.intValue ?? 0
-            return ClashRuleItem(
-                id: (item["index"] as? Int) ?? idx,
-                type: (item["type"] as? String) ?? "",
-                payload: (item["payload"] as? String) ?? "",
-                proxy: (item["proxy"] as? String) ?? "",
-                hitCount: hit
-            )
-        }
     }
 }
