@@ -4,6 +4,11 @@ import Observation
 
 // MARK: - 原生 Clash / Mihomo 控制面板（v4.2.5 彻底重构；v4.3.4 拆页隔离重算）
 
+/// 策略组节点二级页的路由值（v4.4.4：与代理模块其它推页统一走值路由，不再用 @State + navigationDestination(item:) 状态推页）。
+private struct ClashGroupRoute: Hashable {
+    let name: String
+}
+
 /// 代理控制面板主视图：
 /// - 顶栏固定两段浮游胶囊 + `TabView(.page)` 左右手势切换「代理 ↔ 连接」；
 /// - 两个分页各自是独立子视图（`ClashProxiesPage` / `ClashConnectionsPage`），
@@ -24,8 +29,6 @@ struct ClashPanelView: View {
     @Namespace private var tabNS
 
     var body: some View {
-        @Bindable var bind = store
-
         VStack(spacing: 0) {
             VStack(spacing: 10) {
                 tabBar
@@ -76,11 +79,9 @@ struct ClashPanelView: View {
                 .accessibilityLabel("刷新控制面板")
             }
         }
-        .navigationDestination(item: $bind.selectedGroupName) { groupName in
-            if let group = store.groups.first(where: { $0.name == groupName }) {
-                ClashGroupDetailView(store: store, groupName: groupName, fallbackGroup: group)
-                    // v4.4.3：节点详情出现时确保导航控制器「内容区右滑返回」是开的（见 ScrollTuning）
-                    .ensureContentPopEnabled()
+        .navigationDestination(for: ClashGroupRoute.self) { route in
+            if let group = store.groups.first(where: { $0.name == route.name }) {
+                ClashGroupDetailView(store: store, groupName: route.name, fallbackGroup: group)
             }
         }
         .onAppear {
@@ -208,7 +209,6 @@ private final class ClashPanelModel {
     var groups: [ClashProxyGroup] = []
     var nodesByName: [String: ClashProxyNode] = [:]
     var groupSearch = ""
-    var selectedGroupName: String?
     var testingGroups: Set<String> = []
     var testingNodes: Set<String> = []
     var delayTestSession: DelayTestSession?
@@ -517,9 +517,7 @@ private struct ClashProxiesPage: View {
         let delay = store.resolvedDelay(for: group.now)
         let isTesting = store.testingGroups.contains(group.name)
 
-        return Button {
-            store.selectedGroupName = group.name
-        } label: {
+        return NavigationLink(value: ClashGroupRoute(name: group.name)) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {

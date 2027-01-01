@@ -1775,9 +1775,6 @@ private struct SubscriptionEditView: View {
         // 底栏保持显示（v2.1.16）。
         .toolbar(.visible, for: .navigationBar)
         .toolbar(.visible, for: .tabBar)
-        // v4.4.3：子页出现时确保导航控制器的「内容区右滑返回」手势是开的（父页分页在非最左页
-        // 会把它临时关掉，被子页盖住时万一没来得及恢复，编辑页中间右滑返回就会失效）。
-        .ensureContentPopEnabled()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 // 新添加的那条：这个按钮同时会把配置下载下来，叫「添加」更贴近实际动作。

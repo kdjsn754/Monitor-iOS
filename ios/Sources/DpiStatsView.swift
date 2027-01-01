@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+/// 应用详情二级页的路由值（v4.4.4：子页走值路由，不再用 @State 驱动 navigationDestination(item:)）。
+private struct DpiAppRoute: Hashable {
+    let app: DpiAppTraffic
+}
+
 /// DPI 引擎数据统计总览页（v3.9.0，v3.9.1 优化切页与刷新稳定性）。
 ///
 /// 全部数据通过路由器官方 `ubus call gl-session call`（`dpi` + `flow_statistics`）按需拉取，
@@ -21,7 +26,6 @@ struct DpiStatsView: View {
     @State private var rankTab: RankTab = .apps
     @State private var searchText = ""
     @State private var confirmClear = false
-    @State private var selectedApp: DpiAppTraffic?
     @State private var pendingEnabled: Bool? = nil
 
     private var state: DpiOverviewState { model.dpiState }
@@ -62,8 +66,8 @@ struct DpiStatsView: View {
         .navigationTitle("数据统计")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .navigationDestination(item: $selectedApp) { app in
-            DpiAppDetailView(app: app, window: model.dpiState.window)
+        .navigationDestination(for: DpiAppRoute.self) { route in
+            DpiAppDetailView(app: route.app, window: model.dpiState.window)
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -495,9 +499,7 @@ struct DpiStatsView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(list.enumerated()), id: \.element.id) { index, app in
                         if index > 0 { CardRule(leading: 44) }
-                        Button {
-                            selectedApp = app
-                        } label: {
+                        NavigationLink(value: DpiAppRoute(app: app)) {
                             appRow(app, shareTotal: denominator)
                         }
                         .buttonStyle(.plain)
