@@ -591,8 +591,8 @@ private struct OverviewHardwareSection: View {
                     hardwareTile(
                         icon: "fanblades",
                         title: "风扇",
-                        value: model.stats.fanRPM.map { String(format: "%.0f", $0) } ?? "无传感器",
-                        unit: model.stats.fanRPM == nil ? nil : "RPM",
+                        value: fanDisplayRPM.map { "\($0)" } ?? "无传感器",
+                        unit: fanDisplayRPM == nil ? nil : "RPM",
                         color: fanTone,
                         badge: fanBadge,
                         showsChevron: true,
@@ -600,7 +600,7 @@ private struct OverviewHardwareSection: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("风扇 \(model.stats.fanRPM.map { String(format: "%.0f 转", $0) } ?? "无传感器")，点按调整")
+                .accessibilityLabel("风扇 \(fanDisplayRPM.map { "\($0) 转" } ?? "无传感器")，点按调整")
             }
         }
     }
@@ -626,16 +626,25 @@ private struct OverviewHardwareSection: View {
         return nil
     }
 
-    /// 风扇是否真的在转：以卡片上显示的整数转速为准（四舍五入后 ≥ 1 转）。
-    /// v4.3.9：PWM 读数掉到 0 时（温控刚切停、减速中或最低档兜底）物理风扇可能仍在转，
-    /// 只看 PWM 会出现「静止 909 RPM」这种自相矛盾的卡片，所以静止判定同时看转速。
+    /// 卡片右侧显示的整数转速（四舍五入）——数字、徽标、颜色三者共用这一个值，
+    /// 保证「徽标写的」和「数字显示的」永远不会打架。
+    private var fanDisplayRPM: Int? {
+        guard let rpm = model.stats.fanRPM else { return nil }
+        return Int(rpm.rounded())
+    }
+
+    /// 风扇是否真的在转：直接看卡片上显示的那个整数转速（≥1 转）。
+    /// - v4.3.9：PWM 掉到 0 时物理风扇可能仍在转，只看 PWM 会出「静止 909 RPM」。
+    /// - v4.4.0：反过来 PWM 已给档位（温控刚提档 / 起转途中）而转速还读到 0 时，
+    ///   只看 PWM 又会出「低速 0 RPM」；现在转速显示 0 一律按「静止」+ 灰处理。
     private var fanIsSpinning: Bool {
-        guard let rpm = model.stats.fanRPM else { return false }
-        return rpm.rounded() >= 1
+        (fanDisplayRPM ?? 0) >= 1
     }
 
     private var fanTone: Color {
         guard let pwm = model.stats.fanPWM else { return Color(.systemGray) }
+        // 没有转速读数（fanRPM == nil）时沿用旧口径：只看 PWM。
+        if let shown = fanDisplayRPM, shown <= 0 { return Color(.systemGray) }
         if pwm <= 0 { return fanIsSpinning ? .mint : Color(.systemGray) }
         if pwm >= 66 { return .orange }
         if pwm >= 33 { return .blue }
@@ -644,8 +653,10 @@ private struct OverviewHardwareSection: View {
 
     private var fanBadge: String? {
         guard let pwm = model.stats.fanPWM else { return nil }
+        // 转速显示 0 就是真静止，PWM 读到多少都不再标低速/中速/高速（修「低速 0 RPM」）。
+        if let shown = fanDisplayRPM, shown <= 0 { return "静止" }
         if pwm <= 0 {
-            // pwm=0 且转速已归零才是真静止；转速仍 >0 按最低档「低速」显示。
+            // pwm=0 但转速仍在转：按最低档「低速」显示。
             return fanIsSpinning ? "低速" : "静止"
         }
         if pwm >= 66 { return "高速" }
