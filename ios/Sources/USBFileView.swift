@@ -2083,11 +2083,12 @@ private struct USBNativeQuickLookSheet: UIViewControllerRepresentable {
 // MARK: - 传输进度 HUD / 输入弹窗 / 骨架屏 / 工具
 
 private struct USBTransferOverlay: View {
+    @Environment(\.colorScheme) private var scheme
     let state: USBTransferState
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.35).ignoresSafeArea()
+            Color.black.opacity(scheme == .dark ? 0.24 : 0.12).ignoresSafeArea()
             VStack(spacing: 12) {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -2120,12 +2121,9 @@ private struct USBTransferOverlay: View {
             }
             .padding(18)
             .frame(maxWidth: 300)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
-            }
-            .shadow(color: .black.opacity(0.24), radius: 18, y: 8)
+            // v4.4.5：传输进度弹窗统一改原生液态玻璃。
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.12), radius: 26, y: 12)
         }
     }
 }

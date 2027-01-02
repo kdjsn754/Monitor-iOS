@@ -120,6 +120,10 @@ private final class BounceTuningView: UIView {
 //     · 栈顶是已登记的分页页 → 按它的 `isAtLeading` 同时开关闸门与系统内容区返回；
 //     · 栈顶是别的页面（分页页推出来的子页、根页……）→ 系统内容区返回恢复为开、闸门停用。
 //   所以「子页右滑返回被父页关掉」在结构上不会发生，子页上不需要、也不再挂任何恢复补丁。
+// - v4.4.5：① 分页页是否在栈顶额外看 SwiftUI `onAppear`/`onDisappear`（视图树在 push
+//   转场期间可能把被盖住的上一页误判成栈顶）；② 栈顶是子页时，页内竖向滚动视图的 pan
+//   统一 `require(toFail: interactiveContentPopGestureRecognizer)`——`Form` / `TextEditor`
+//   的 pan 会先吃掉横向拖动，导致中间右滑返回失效（订阅编辑页即此因）。
 // - 触发对账的全是系统事实：登记/注销（窗口变化）、是否最左页变化、布局、
 //   `UINavigationControllerDidShowViewControllerNotification`。全部幂等，没有定时器。
 //
@@ -138,19 +142,56 @@ extension View {
     ///   - isAtLeading: 当前是否停在最左边那一页。
     ///   - onFallbackBack: 系统原生交互式返回没有接手时的兜底返回（传 `dismiss()`）。
     func pagedLeadingBack(isAtLeading: Bool, onFallbackBack: @escaping () -> Void) -> some View {
-        background(PagedLeadingBackBridge(isAtLeading: isAtLeading, onFallbackBack: onFallbackBack))
+        modifier(PagedLeadingBackModifier(isAtLeading: isAtLeading, onFallbackBack: onFallbackBack))
     }
 }
 
-struct PagedLeadingBackBridge: UIViewRepresentable {
+/// 页面级可见性（v4.4.5）：`onAppear` / `onDisappear` 是判断「分页页是否被更深一层
+/// 子页盖住」最可靠的 SwiftUI 事实。
+///
+/// 为什么不能只看 UIKit 视图树：push 子页（订阅编辑、节点详情……）后，上一页的视图
+/// 在转场期间/之后仍可能挂在窗口里，`isDescendant(of: topViewController.view)` 会把
+/// 被盖住的分页页误判成栈顶——协调者于是按旧页的 `isAtLeading` 把系统内容区返回关掉，
+/// 子页的中间右滑就失效（用户 2027-01-02 反馈「编辑代理不能中间右滑返回」）。
+/// 分页页 `onDisappear` 时置为不可见 → 协调者立刻回到 idle（系统返回恢复）；
+/// `onAppear`（子页返回 / 切回标签）再按 `isAtLeading` 对账。
+private final class PagedBackVisibility {
+    var isVisible = true
+    weak var host: PagedBackHostView?
+
+    func setVisible(_ value: Bool) {
+        guard isVisible != value else { return }
+        isVisible = value
+        host?.pageVisibilityChanged()
+    }
+}
+
+private struct PagedLeadingBackModifier: ViewModifier {
     let isAtLeading: Bool
     let onFallbackBack: () -> Void
+    @State private var visibility = PagedBackVisibility()
+
+    func body(content: Content) -> some View {
+        content
+            .background(PagedLeadingBackBridge(isAtLeading: isAtLeading,
+                                               onFallbackBack: onFallbackBack,
+                                               visibility: visibility))
+            .onAppear { visibility.setVisible(true) }
+            .onDisappear { visibility.setVisible(false) }
+    }
+}
+
+private struct PagedLeadingBackBridge: UIViewRepresentable {
+    let isAtLeading: Bool
+    let onFallbackBack: () -> Void
+    let visibility: PagedBackVisibility
 
     func makeUIView(context: Context) -> UIView {
         let view = PagedBackHostView(frame: .zero)
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
         view.fallback = onFallbackBack
+        view.bind(visibility: visibility)
         view.setAtLeading(isAtLeading)
         return view
     }
@@ -158,6 +199,7 @@ struct PagedLeadingBackBridge: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {
         guard let host = uiView as? PagedBackHostView else { return }
         host.fallback = onFallbackBack
+        host.bind(visibility: visibility)
         host.setAtLeading(isAtLeading)
     }
 }
@@ -166,7 +208,19 @@ struct PagedLeadingBackBridge: UIViewRepresentable {
 private final class PagedBackHostView: UIView {
     var fallback: (() -> Void)?
     private(set) var isAtLeading = true
+    private var visibility: PagedBackVisibility?
     private weak var coordinator: PagedBackCoordinator?
+
+    func bind(visibility: PagedBackVisibility) {
+        if self.visibility !== visibility {
+            self.visibility = visibility
+            visibility.host = self
+        }
+    }
+
+    func pageVisibilityChanged() {
+        coordinator?.recompute()
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -204,6 +258,7 @@ private final class PagedBackHostView: UIView {
 
     /// 本页是否处在导航栈顶（被更深一层子页盖住时为 false）。
     func isOnTop(of nav: UINavigationController) -> Bool {
+        guard visibility?.isVisible ?? true else { return false }
         guard window != nil else { return false }
         guard let top = nav.topViewController, let topView = top.view, topView.window != nil else { return false }
         if isDescendant(of: topView) { return true }
@@ -257,6 +312,8 @@ private final class PagedBackCoordinator: NSObject {
     private var hosts: [WeakHost] = []
     private weak var wiredPager: UIScrollView?
     private var gate: LeadingPageBackGate?
+    /// 已挂过「给系统内容区返回让路」的子页滚动视图（弱引用，页面销毁自动出表）。
+    private let yieldedScrolls = NSHashTable<UIScrollView>.weakObjects()
 
     private struct WeakHost {
         weak var value: PagedBackHostView?
@@ -323,12 +380,58 @@ private final class PagedBackCoordinator: NSObject {
         setSystemContentPop(enabled: allowBack)
     }
 
-    /// 没有分页页在栈顶：闸门停用、系统内容区返回恢复默认开。
+    /// 没有分页页在栈顶：闸门停用、系统内容区返回恢复默认开，
+    /// 并让栈顶子页自己的滚动视图给系统返回让路。
     private func idle() {
         gate?.isAtLeading = false
         gate?.isEnabled = false
         gate?.onFallbackPop = nil
         setSystemContentPop(enabled: true)
+        yieldChildScrollsToContentPop()
+    }
+
+    /// 栈顶是子页 / 根页（非分页页）时，把页内竖向滚动视图的 pan 挂到系统内容区返回之后。
+    ///
+    /// 为什么（v4.4.5，用户反馈「编辑代理不能中间右滑返回」）：iOS 26 的
+    /// `interactiveContentPopGestureRecognizer` 虽然挂在导航控制器上，但它要和页面里的
+    /// pan 抢触摸——`Form` 背后的集合视图、`TextEditor` 的 `UITextView` 等会先把这次
+    /// 横向拖动当成自己的 pan 吃掉，系统返回就拿不到，表现就是「中间右滑没反应」。
+    /// 对竖向滚动视图调用 `pan.require(toFail: contentPop)`（Apple 文档建议的用法）：
+    /// 向右拖时系统返回先识别并跟手转场；上下滚动时 contentPop 很快失败，滚动照常。
+    ///
+    /// 只处理**竖向**滚动容器：分页滚动视图（`isPagingEnabled`）与横向可滚容器
+    /// （`contentSize.width > bounds.width` / `alwaysBounceHorizontal`）一律跳过，
+    /// 它们的手势归属由分页页自己的闸门逻辑负责。
+    private func yieldChildScrollsToContentPop() {
+        guard let nav, nav.viewControllers.count > 1,
+              let content = nav.interactiveContentPopGestureRecognizer, content.isEnabled,
+              let topView = nav.topViewController?.view, topView.window != nil else { return }
+        wireChildScrolls(in: topView, contentPop: content)
+        // 表单 / 惰性容器可能在转场完成后才建出内部滚动视图，下一轮主队列再幂等补一次。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let nav = self.nav, nav.viewControllers.count > 1,
+                  let content = nav.interactiveContentPopGestureRecognizer, content.isEnabled,
+                  let topView = nav.topViewController?.view, topView.window != nil else { return }
+            self.wireChildScrolls(in: topView, contentPop: content)
+        }
+    }
+
+    private func wireChildScrolls(in view: UIView, contentPop: UIGestureRecognizer) {
+        if let scroll = view as? UIScrollView, !yieldedScrolls.contains(scroll) {
+            let horizontal = scroll.isPagingEnabled
+                || scroll.alwaysBounceHorizontal
+                || scroll.contentSize.width > scroll.bounds.width + 1
+            if !horizontal {
+                let pan = scroll.panGestureRecognizer
+                if pan !== contentPop {
+                    pan.require(toFail: contentPop)
+                    yieldedScrolls.add(scroll)
+                }
+            }
+        }
+        for sub in view.subviews {
+            wireChildScrolls(in: sub, contentPop: contentPop)
+        }
     }
 
     private func setSystemContentPop(enabled: Bool) {

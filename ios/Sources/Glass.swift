@@ -624,12 +624,18 @@ struct GlassProminentButtonStyle: ButtonStyle {
 
 /// 面板里浮一层遮罩，正中放一张卡片。点遮罩关闭，点卡片本身不关闭。
 ///
+/// 样式（v4.4.5 起）：全套弹窗统一走 **iOS 26 原生 Liquid Glass**（与
+/// `ConnectionPopupView` / `ProxyLogOverlayView` / `ActivityGlassOverlay` 一致）。
+/// 以前这里是自绘毛玻璃：`.ultraThinMaterial` 叠白边 + 大阴影，和系统液态玻璃
+/// 不是同一种观感；现在卡片与按钮都直接交给 `.glassEffect`，折射、高光、
+/// 按压缩放由系统渲染，不再手写材质和描边。
+///
 /// **别用系统的 `alert` / `confirmationDialog`，任何页面都一样。**
 /// iOS 26 会把这两个浮层锚到页面上方（看起来像贴在半空的气泡，底下那行按钮
 /// 还露在外面），有时候干脆不展示——表现出来就是「弹窗位置不对」和「点了没反应」。
 /// v1.28.20 在 sheet 里踩到（设备列表的删除确认、改名输入框），v2.4.18 在
 /// **tab 根页**又踩了一次（设置页的退出确认），所以这条没有例外。
-/// 自绘这套之后位置永远落在这一屏正中，样式也能跟着 App 的卡片走。
+/// 自绘这套之后位置永远落在这一屏正中，只是材质换成原生液态玻璃。
 struct SheetOverlay<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     let onDismiss: () -> Void
@@ -637,14 +643,9 @@ struct SheetOverlay<Content: View>: View {
 
     var body: some View {
         ZStack {
-            // 遮罩**只压暗、不模糊**（v3.2.6）。
-            //
-            // v3.2.5 这里铺的是 `.ultraThinMaterial`，本意是「让卡片浮起来」，
-            // 实际把**整页**糊成了一片灰白——用户 2026-11-18 的截图里连底栏图标
-            // 都看不清了，原话是「我是要弹窗高斯模糊，不是整个页面模糊」。
-            // 模糊该只发生在卡片内部（材质自带实时模糊，见下面的 Card），
-            // 页面本身要留得住：知道弹窗盖在什么上面，才知道自己在确认什么。
-            Color.black.opacity(scheme == .dark ? 0.38 : 0.12)
+            // 遮罩**只压暗、不模糊**（v3.2.6 起）：模糊只发生在卡片本身（原生玻璃），
+            // 页面要留得住——知道弹窗盖在什么上面，才知道自己在确认什么。
+            Color.black.opacity(scheme == .dark ? 0.24 : 0.08)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { onDismiss() }
@@ -656,19 +657,10 @@ struct SheetOverlay<Content: View>: View {
     }
 }
 
-/// 浮层中间那张卡片：20 内边距、26 圆角、一层毛玻璃 + 顶部一道高光细边。
+/// 浮层中间那张卡片：20 内边距、28 圆角、原生液态玻璃（v4.4.5 起）。
 ///
-/// **高斯模糊只发生在这里**（v3.2.6 起）：材质是系统的实时模糊，卡片把身后那层页面
-/// 模糊后透进来，才算一块真的磨砂玻璃。
-///
-/// 材质厚度调过三次，别再来回试：
-///   - v3.2.5 `.regularMaterial`：浅色下约九成白，实机看着就是一张白板（用户否掉）；
-///   - v3.2.6 `.thinMaterial`：透了一点，用户 2026-11-18 仍说「不够透，多透点」；
-///   - v3.2.7 `.ultraThinMaterial` + 遮罩降到 12%（深色 38%）：背后页面的色块
-///     明显透出来，深色下也不会糊成一片。
-/// 再往上就没有更透的系统材质了，只能自己叠色（`Color.white.opacity(...)`），
-/// 但那样字会开始飘，不建议。
-///
+/// 不再叠 `.ultraThinMaterial` + 白高光边 + 大阴影——`glassEffect` 自带实时折射、
+/// 边缘高光和随背景变化的通透度，和连接弹窗 / 日志弹窗是同一块玻璃。
 /// 末尾那个空手势是为了把卡片范围内的点击吃掉，
 /// 否则会穿透到后面的遮罩上，被当成「点了外面」而误关。
 struct SheetOverlayCard<Content: View>: View {
@@ -676,33 +668,20 @@ struct SheetOverlayCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
         VStack(alignment: .leading, spacing: 14) { content() }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(.ultraThinMaterial)
-            }
-            .overlay {
-                // 一道白高光把玻璃的边立起来；没有它，薄材质在浅色页面会糊成一片。
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.16 : 0.55),
-                                  lineWidth: 0.8)
-            }
-            .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.22),
-                    radius: 34, y: 16)
-            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .glassEffect(.regular, in: shape)
+            .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.12), radius: 26, y: 12)
+            .contentShape(shape)
             .onTapGesture {}
     }
 }
 
-/// 浮层卡片底部的等宽按钮。`tint` 为空是次要按钮（浅一层底 + 主色字），
-/// 传了颜色就是主按钮（实色底白字），删除用 `.red`。
-///
-/// 次要按钮 v3.2.5 用的是 `.ultraThinMaterial`，当时卡片是 `.regularMaterial`，
-/// 两层材质叠着还行；v3.2.6 卡片换成更透的 `.thinMaterial` 之后，再叠一层材质
-/// 会连按钮边界都糊掉，于是改成「同色系 8% 填充 + 一道 12% 细边」——
-/// 玻璃卡片上看着是一块浅浅的凹槽，字仍然读得清。
+/// 浮层卡片底部的等宽按钮：原生液态玻璃胶囊（v4.4.5 起）。
+/// `tint` 为空是次要按钮（中性玻璃 + 主色字），传了颜色就是主按钮
+/// （玻璃带主题色、白字），删除用 `.red`。
 struct SheetOverlayButton: View {
     let title: String
     var tint: Color? = nil
@@ -711,26 +690,17 @@ struct SheetOverlayButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.subheadline.weight(.semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(tint == nil ? Color.primary : Color.white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 46)
-                .background {
-                    if let tint {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(tint)
-                    } else {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.primary.opacity(0.08))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-                            }
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .glassEffect(
+            tint.map { .regular.tint($0.opacity(0.85)).interactive() } ?? .regular.interactive(),
+            in: Capsule()
+        )
     }
 }
 
@@ -795,15 +765,9 @@ struct NoticeToast: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(tint.opacity(scheme == .dark ? 0.35 : 0.25), lineWidth: 0.75)
-                }
-        }
-        .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.12), radius: 14, y: 6)
+        // v4.4.5：提示条同样改原生液态玻璃，和全 App 弹窗同一材质。
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.12), radius: 18, y: 8)
         .padding(.horizontal, 18)
     }
 }

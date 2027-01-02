@@ -14,6 +14,11 @@ import SwiftUI
 /// 左缘侧滑也直接跳根页；而且页面被模型刷新重算时 SwiftUI 还会按 isPresented 重新对账栈。
 /// 现在 push 只是 `path.append(...)`、pop 只是系统删掉最后一个元素，栈里有什么永远等于 path 里有什么，
 /// 不再让 SwiftUI 自己猜。
+///
+/// v4.4.5：`path` 从 `[ProxyRoute]` 改为 `NavigationPath`。**类型化数组只能接 `ProxyRoute`**：
+/// 控制面板里策略组行用的是 `ClashGroupRoute`（同栈第二个路由类型），`NavigationLink(value:)`
+/// 往 `[ProxyRoute]` 里追加会被 NavigationStack 静默忽略——表现就是「点策略组没反应」。
+/// 换成 `NavigationPath` 后同一栈内可以混放 `ProxyRoute` 与 `ClashGroupRoute`，所有 push 仍是值路由。
 enum ProxyRoute: Hashable {
     case controlPanel
     case configCenter(ProxyConfigTab)
@@ -23,8 +28,9 @@ enum ProxyRoute: Hashable {
 
 struct ProxyView: View {
     @Environment(AppModel.self) private var model: AppModel
-    /// 导航栈唯一事实来源：控制面板 / 代理配置 / 订阅编辑 全在这里进出。
-    @State private var path: [ProxyRoute] = []
+    /// 导航栈唯一事实来源：控制面板 / 代理配置 / 订阅编辑 / 策略组详情 全在这里进出。
+    /// v4.4.5：用 `NavigationPath` 而不是 `[ProxyRoute]`，这样栈里还能放 `ClashGroupRoute`。
+    @State private var path = NavigationPath()
     /// 右上角刷新的进行中标记：只用来把按钮换成转圈、拦住连点，不参与任何数据逻辑。
     @State private var refreshing = false
     /// 关闭 OpenClash 二次确认弹窗，避免误触直接断网。
@@ -75,7 +81,7 @@ struct ProxyView: View {
                     // 先占住位置，别让布局跳。
                     if oc.installed || !model.ocStateLoaded {
                         ProxyPanelCard {
-                            path.append(.controlPanel)
+                            path.append(ProxyRoute.controlPanel)
                         }
                     }
                     configCard
@@ -472,7 +478,7 @@ struct ProxyView: View {
         let empty = model.ocStateLoaded && oc.configs.isEmpty
         let dimmed = !model.ocStateLoaded
         return Button {
-            path.append(.configCenter(empty ? .subscriptions : .configs))
+            path.append(ProxyRoute.configCenter(empty ? .subscriptions : .configs))
         } label: {
             HStack(spacing: 6) {
                 Text(empty ? "添加代理订阅" : "管理配置与订阅")
@@ -884,7 +890,8 @@ private struct ProxyConfigCenterView: View {
     @State private var tab: ProxyConfigTab
     /// 代理模块的导航 path（ProxyView 传进来）。配置文件行「更多」菜单里的「编辑对应订阅」
     /// 因为 Menu 里放不了 NavigationLink，只能通过 `path.append` 走同一条值路由。
-    @Binding var path: [ProxyRoute]
+    @Binding var path: NavigationPath
+
     @State private var pendingSwitchConfig: String?
     @State private var pendingDeleteConfig: String?
     @State private var pendingDeleteSub: ProxySubscription?
@@ -895,7 +902,7 @@ private struct ProxyConfigCenterView: View {
         let targets: [ProxySubscription]
     }
 
-    init(initialTab: ProxyConfigTab = .configs, path: Binding<[ProxyRoute]>) {
+    init(initialTab: ProxyConfigTab = .configs, path: Binding<NavigationPath>) {
         _tab = State(initialValue: initialTab)
         _path = path
     }
@@ -1141,7 +1148,7 @@ private struct ProxyConfigCenterView: View {
                         Label("更新此订阅", systemImage: "arrow.triangle.2.circlepath")
                     }
                     Button {
-                        path.append(.subscriptionEditor(sub))
+                        path.append(ProxyRoute.subscriptionEditor(sub))
                     } label: {
                         Label("编辑对应订阅", systemImage: "slider.horizontal.3")
                     }

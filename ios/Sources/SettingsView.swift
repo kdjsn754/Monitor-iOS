@@ -768,7 +768,9 @@ private struct WebPanelChoiceOverlay: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(scheme == .dark ? 0.52 : 0.28)
+            // v4.4.5：遮罩只压暗不模糊；卡片与磁贴改走 iOS 26 原生液态玻璃，
+            // 与全局 SheetOverlay / ConnectionPopup / ProxyLogOverlay 同一材质。
+            Color.black.opacity(scheme == .dark ? 0.24 : 0.08)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { onDismiss() }
@@ -776,9 +778,11 @@ private struct WebPanelChoiceOverlay: View {
             VStack(alignment: .leading, spacing: 14) {
                 headerRow
 
-                VStack(spacing: 10) {
-                    choiceTile(kind: .official)
-                    choiceTile(kind: .luci)
+                GlassEffectContainer(spacing: 10) {
+                    VStack(spacing: 10) {
+                        choiceTile(kind: .official)
+                        choiceTile(kind: .luci)
+                    }
                 }
 
                 CardRule()
@@ -791,17 +795,9 @@ private struct WebPanelChoiceOverlay: View {
             }
             .padding(20)
             .frame(maxWidth: 340, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(scheme == .dark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06),
-                                  lineWidth: 0.75)
-            }
-            .shadow(color: .black.opacity(scheme == .dark ? 0.55 : 0.16),
-                    radius: 28, y: 12)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.12),
+                    radius: 26, y: 12)
             .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             .onTapGesture {}
             .padding(.horizontal, 24)
@@ -907,15 +903,8 @@ private struct WebPanelChoiceOverlay: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 12)
-            .background {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(scheme == .dark ? Color.white.opacity(0.06) : Color(.secondarySystemGroupedBackground))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.05),
-                                  lineWidth: 0.6)
-            }
+            // v4.4.5：磁贴跟着卡片一起换原生液态玻璃，不再叠不透明行底。
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .cardTapShape(radius: 18)
         }
         .buttonStyle(PanelChoiceTileStyle())
