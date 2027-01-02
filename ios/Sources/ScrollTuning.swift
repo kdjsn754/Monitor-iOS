@@ -354,9 +354,17 @@ private final class PagedBackCoordinator: NSObject {
     }
 
     /// 唯一对账入口：按「当前栈顶 + 是否最左页」决定闸门与系统内容区返回手势。
+    ///
+    /// **转场中一律冻结（v4.4.6）**：交互式 pop 已经开始跟手时，下层分页页的
+    /// `onAppear` / `layoutSubviews` / 异步补账都可能再触发一次 `recompute()`。
+    /// 如果这时按「分页页非最左页」把 `interactiveContentPopGestureRecognizer.isEnabled`
+    /// 关掉，或改写一个已开始识别的滚动 pan 的依赖，UIKit 会直接取消正在进行的
+    /// 返回转场——表现就是「右滑一点然后弹回去」（用户 2027-01-02 反馈）。
+    /// 转场结束后 `UINavigationControllerDidShowViewControllerNotification` 会再对账，
+    /// 所以这里直接返回不会漏状态。
     func recompute() {
         hosts.removeAll { $0.value == nil }
-        guard let nav else { return }
+        guard let nav, nav.transitionCoordinator == nil else { return }
         guard let top = nav.topViewController, let topView = top.view, topView.window != nil else {
             idle()
             return
@@ -403,14 +411,16 @@ private final class PagedBackCoordinator: NSObject {
     /// （`contentSize.width > bounds.width` / `alwaysBounceHorizontal`）一律跳过，
     /// 它们的手势归属由分页页自己的闸门逻辑负责。
     private func yieldChildScrollsToContentPop() {
-        guard let nav, nav.viewControllers.count > 1,
+        guard let nav, nav.transitionCoordinator == nil, nav.viewControllers.count > 1,
               let content = nav.interactiveContentPopGestureRecognizer, content.isEnabled,
               let topView = nav.topViewController?.view, topView.window != nil else { return }
         wireChildScrolls(in: topView, contentPop: content)
         // 表单 / 惰性容器可能在转场完成后才建出内部滚动视图，下一轮主队列再幂等补一次。
         DispatchQueue.main.async { [weak self] in
-            guard let self, let nav = self.nav, nav.viewControllers.count > 1,
+            guard let self, let nav = self.nav, nav.transitionCoordinator == nil,
+                  nav.viewControllers.count > 1,
                   let content = nav.interactiveContentPopGestureRecognizer, content.isEnabled,
+                  content.state == .possible,
                   let topView = nav.topViewController?.view, topView.window != nil else { return }
             self.wireChildScrolls(in: topView, contentPop: content)
         }
@@ -423,7 +433,8 @@ private final class PagedBackCoordinator: NSObject {
                 || scroll.contentSize.width > scroll.bounds.width + 1
             if !horizontal {
                 let pan = scroll.panGestureRecognizer
-                if pan !== contentPop {
+                // 只给尚未开始识别的手势建立依赖；动一个正在识别的 pan 会打断跟手转场。
+                if pan !== contentPop, pan.state == .possible, contentPop.state == .possible {
                     pan.require(toFail: contentPop)
                     yieldedScrolls.add(scroll)
                 }
